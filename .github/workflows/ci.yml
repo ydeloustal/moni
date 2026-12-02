@@ -45,7 +45,20 @@ jobs:
       - run: npm run format:check
       - run: npm run test:ci
       - run: npm run rates:check
-      - run: npx expo-doctor
+      # Blocking: project health (config, native modules, duplicates…), without the SDK patch check.
+      # Expo publishes patches every week: that drift alone must not turn every PR and the weekly run red.
+      - name: expo-doctor
+        run: npx expo-doctor
+        env:
+          EXPO_DOCTOR_SKIP_DEPENDENCY_VERSION_CHECK: '1'
+      # Non-blocking: reports packages behind the SDK patches (fix with `npx expo install --fix`).
+      - name: Expo SDK patch drift (warning only)
+        continue-on-error: true
+        run: |
+          if ! npx expo install --check; then
+            echo "::warning title=Expo packages behind SDK patches::Run 'npx expo install --fix' on a feature/* branch"
+            exit 1
+          fi
 
   # Verification build of the web version (expo export --platform web + PWA post-processing).
   # Nothing is deployed from here: deployment only happens from a vX.Y.Z tag (release.yml).
