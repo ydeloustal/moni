@@ -121,7 +121,7 @@ jobs:
       - name: Check configuration
         run: |
           if [ -z "$PROD_URL" ]; then
-            echo "::error::Variable PROD_URL (e.g. https://moni.mmi24c04.mmi-troyes.fr) is not set on the 'Deploy' environment"
+            echo "::error::Variable PROD_URL (e.g. https://moni.ydeloustal.fr) is not set on the 'Deploy' environment"
             exit 1
           fi
 

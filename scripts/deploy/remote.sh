@@ -7,7 +7,7 @@
 # Layout under <base> (/var/www/moni):
 #   releases/X.Y.Z/          one directory per deployed version
 #   releases/X.Y.Z.partial/  upload in progress (rsync target), promoted by "activate"
-#   current -> releases/X.Y.Z   symlink served by Apache
+#   current -> releases/X.Y.Z   symlink served by nginx (or Apache)
 #
 # Commands:
 #   activate X.Y.Z   promote the uploaded release and switch "current" to it;
@@ -44,7 +44,7 @@ list_releases() {
 }
 
 # Atomic switch: a new symlink is created next to the old one, then rename(2) replaces it.
-# Apache never sees a missing or half-written "current".
+# The web server never sees a missing or half-written "current".
 point_current_to() {
   ln -sfn "releases/$1" "$BASE/current.tmp"
   mv -T "$BASE/current.tmp" "$BASE/current"
