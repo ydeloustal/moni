@@ -28,6 +28,7 @@ const MODALS = [
   'pin',
   'transfer-send',
   'transfer-receive',
+  'scan',
 ] as const;
 const PAGES: Record<string, string> = {
   settings: 'Réglages',
@@ -36,7 +37,6 @@ const PAGES: Record<string, string> = {
   rates: 'Taux des livrets',
   privacy: 'Confidentialité',
   legal: 'Mentions légales et conditions',
-  'ocr-lab': 'Labo OCR',
 };
 
 function AppShell() {

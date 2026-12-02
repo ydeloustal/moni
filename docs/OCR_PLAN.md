@@ -1,6 +1,22 @@
 # Plan : numérisation et extraction automatique (OCR)
 
-> Rédigé le 21/11/2026 pour Moni 1.1.1 (Expo SDK 58, RN 0.88). Statut : **proposition**, rien n'est implémenté.
+> Rédigé le 21/11/2026 pour Moni 1.1.1 (Expo SDK 58, RN 0.88).
+
+## État d'avancement (02/12/2026)
+
+- **Phase 0 (faite, 1.2.0)** : module `moni-ocr` Android + iOS, extraction du total et de la date.
+- **Phase 1 (faite)** : scan de tickets sur **Android, iOS et web** ; photo, image de la galerie ou fichier
+  (image ou PDF, 3 pages max) ; nom du magasin, montant, date, catégorie, doublons ; le formulaire d'opération
+  existant sert d'écran de validation (pré-rempli, champs incertains signalés, alerte « Déjà saisi ? »).
+  Points d'entrée : icône « scanner » de la barre du haut, menu latéral, bouton « Remplir depuis un ticket » du
+  formulaire d'ajout.
+- Écarts assumés par rapport à ce plan :
+  - **pas de migration v2 en phase 1** : la catégorie « apprise » vient de l'historique des opérations (même
+    magasin → même catégorie que la dernière fois), donc rien de nouveau à stocker. La migration (échéance des
+    objectifs, `source`) arrive avec la phase 2 ;
+  - **web avancé en phase 1** (prévu en phase 3) : Tesseract.js + pdf.js servis par le site, en cache au premier
+    usage, CSP inchangée (voir `NETWORK_AUDIT.md`).
+- Reste à mesurer sur de vrais tickets (qualité et temps), sur téléphone.
 
 ## 1. Objectif
 

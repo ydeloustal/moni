@@ -19,6 +19,7 @@ export const TABS: Record<string, { title: string; icon: IconName }> = {
 };
 
 const openAdd = () => router.push('/operation');
+const openScan = () => router.push('/scan');
 const openSettings = () => router.push('/settings');
 
 function PressIcon({
@@ -145,6 +146,7 @@ export function TopBar({ title }: { title: string }) {
         <MonthPicker />
       </View>
       <SavedDot />
+      <PressIcon icon="scan" label="Scanner un ticket" onPress={openScan} testID="open-scan" />
       <PressIcon icon="gear" label="Réglages" onPress={openSettings} testID="open-settings" />
     </View>
   );
@@ -294,6 +296,13 @@ export function SideBar({ state, navigateToTab, insets }: BottomTabBarProps) {
           Ajouter une opération
         </AppText>
       </Pressable>
+      <SideItem
+        icon="scan"
+        title="Scanner un ticket"
+        focused={false}
+        onPress={openScan}
+        testID="side-scan"
+      />
       {state.routes.map((route, i) => {
         const meta = TABS[route.name];
         if (!meta) return null;

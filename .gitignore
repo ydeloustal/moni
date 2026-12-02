@@ -53,3 +53,6 @@ coverage/
 # Native build outputs of local Expo modules
 /modules/*/android/build/
 /modules/*/android/.cxx/
+
+# Web OCR engine, copied from node_modules by scripts/copy-ocr-assets.mjs
+/public/ocr/

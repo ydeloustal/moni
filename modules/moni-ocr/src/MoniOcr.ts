@@ -1,32 +1,24 @@
 import { requireOptionalNativeModule } from 'expo';
-
-/** One recognized line. `box` is [x, y, width, height] in pixels, top-left origin. */
-export interface OcrLine {
-  text: string;
-  box: [number, number, number, number];
-  /** 0–1. ML Kit may report 0 when it has no estimate. */
-  confidence: number;
-}
-
-export interface OcrResult {
-  lines: OcrLine[];
-  width: number;
-  height: number;
-  /** Time spent in the native engine only. */
-  engineMs: number;
-}
+import { MAX_PDF_PAGES, type OcrProgress, type OcrResult, type OcrSource } from './MoniOcr.types';
 
 interface MoniOcrNative {
   recognize(uri: string): Promise<OcrResult>;
+  recognizePdf(uri: string, maxPages: number): Promise<OcrResult>;
 }
 
-// null on the web and in Expo Go: the module needs a development build.
+// null in Expo Go: the module needs a development or store build.
 const native = requireOptionalNativeModule<MoniOcrNative>('MoniOcr');
 
 export const isOcrAvailable = native !== null;
 
-/** Recognizes the text of a local image (file:// or content:// URI), entirely on the device. */
-export function recognize(uri: string): Promise<OcrResult> {
-  if (!native) return Promise.reject(new Error('OCR indisponible sur cette plateforme'));
-  return native.recognize(uri);
+const unavailable = () => Promise.reject(new Error('OCR indisponible dans cette version de l’app'));
+
+/** Reads the text of a local image (file:// or content:// URI), entirely on the device. */
+export function recognizeImage(source: OcrSource, _onProgress?: OcrProgress): Promise<OcrResult> {
+  return native ? native.recognize(source.uri) : unavailable();
+}
+
+/** Reads the first pages of a local PDF, entirely on the device. */
+export function recognizePdf(source: OcrSource, _onProgress?: OcrProgress): Promise<OcrResult> {
+  return native ? native.recognizePdf(source.uri, MAX_PDF_PAGES) : unavailable();
 }
