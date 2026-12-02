@@ -44,7 +44,7 @@ Serveur actuel :
 | ------------------ | -------------------------------------------------------------- |
 | VPS                | `mmi24c04.mmi-troyes.fr` (SSH, port 22)                        |
 | Utilisateur CI     | `deploy` (clé dédiée, option `restrict`)                       |
-| Site               | https://moni.mmi24c04.mmi-troyes.fr                            |
+| Site               | https://moni.ydeloustal.fr                                     |
 | Empreinte SSH hôte | `SHA256:p+az/VlxPOsxFnUtjtNFjR9WuXS/jgzpjbz0bzHUqZw` (ED25519) |
 
 Arborescence sur le VPS :
@@ -72,7 +72,7 @@ Dans **Settings > Environments**, crée l'environnement **`Deploy`** :
 | `VPS_USER`        | secret   | environnement `Deploy`    | `deploy`                                                                  |
 | `VPS_PORT`        | secret   | environnement `Deploy`    | Optionnel, port SSH si différent de 22                                    |
 | `EXPO_TOKEN`      | secret   | dépôt (Secrets > Actions) | Jeton d'accès Expo                                                        |
-| `PROD_URL`        | variable | environnement `Deploy`    | URL publique, sans `/` final : `https://moni.mmi24c04.mmi-troyes.fr`      |
+| `PROD_URL`        | variable | environnement `Deploy`    | URL publique, sans `/` final : `https://moni.ydeloustal.fr`               |
 
 Générer les valeurs (sur ton poste) :
 
@@ -100,7 +100,7 @@ gh secret set VPS_KNOWN_HOSTS --env Deploy --body "$(ssh-keyscan -t ed25519 <hos
 gh secret set VPS_HOST --env Deploy --body "<host>"
 gh secret set VPS_USER --env Deploy --body "deploy"
 gh secret set EXPO_TOKEN
-gh variable set PROD_URL --env Deploy --body "https://moni.mmi24c04.mmi-troyes.fr"
+gh variable set PROD_URL --env Deploy --body "https://moni.ydeloustal.fr"
 ```
 
 Après le premier déploiement réussi, supprime `~/.ssh/moni_deploy` de ton poste si tu n'en as plus
@@ -141,10 +141,16 @@ Vérifie depuis ton poste : `ssh -i ~/.ssh/moni_deploy deploy@<host> 'ls -l /var
 
 ### nginx (serveur actuel)
 
+Sur le VPS, la configuration en service est `/etc/nginx/sites-available/moni.conf`. Elle s'appuie sur
+les snippets communs du serveur (`snippets/mmi-ssl.conf`, `mmi-moni-headers.conf`, `mmi-acme.conf`…),
+qui ajoutent notamment HSTS. `deploy/nginx/moni.conf` en est l'équivalent autonome (sans ces snippets),
+pour réinstaller Moni sur un autre serveur nginx : **ne l'installe pas par-dessus la configuration
+actuelle**, qui fonctionne.
+
 Le certificat Let's Encrypt du sous-domaine s'obtient sans toucher aux fichiers nginx :
 
 ```bash
-sudo certbot certonly --nginx -d moni.mmi24c04.mmi-troyes.fr
+sudo certbot certonly --nginx -d moni.ydeloustal.fr
 ```
 
 Puis, pour installer ou mettre à jour la configuration depuis le dépôt :

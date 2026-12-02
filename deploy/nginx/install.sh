@@ -9,7 +9,7 @@
 set -euo pipefail
 
 SRC=$(cd "$(dirname "$0")" && pwd)
-DOMAIN=moni.mmi24c04.mmi-troyes.fr
+DOMAIN=moni.ydeloustal.fr
 STAMP=$(date +%Y%m%d-%H%M%S)
 
 [ "$(id -u)" = 0 ] || { echo "run with sudo" >&2; exit 1; }
