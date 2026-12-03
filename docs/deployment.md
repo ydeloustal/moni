@@ -32,8 +32,11 @@ Fichiers :
 - `scripts/deploy/remote.sh` : gestion des releases **sur le VPS** (transmis par SSH, jamais copié) ;
 - `scripts/deploy/healthcheck.sh` : health check HTTP ;
 - `scripts/deploy/set-version.sh` : injection de la version ;
-- `deploy/apache/` : vhosts Apache (`moni.conf` pour HTTP → HTTPS, `moni-le-ssl.conf` pour HTTPS) et
-  `install.sh` qui les installe.
+- `deploy/nginx/` : server blocks nginx (`moni.conf`, HTTP → HTTPS et HTTPS) et `install.sh` qui les
+  installe. **C'est le serveur web actuel du VPS** ;
+- `deploy/apache/` : vhosts Apache équivalents (`moni.conf` pour HTTP → HTTPS, `moni-le-ssl.conf` pour
+  HTTPS) et leur `install.sh`, si le VPS repasse sous Apache. Les deux configurations doivent rester
+  alignées (fallback SPA, en-têtes de cache et de sécurité).
 
 Serveur actuel :
 
@@ -41,14 +44,14 @@ Serveur actuel :
 | ------------------ | -------------------------------------------------------------- |
 | VPS                | `mmi24c04.mmi-troyes.fr` (SSH, port 22)                        |
 | Utilisateur CI     | `deploy` (clé dédiée, option `restrict`)                       |
-| Site               | https://moni.mmi24c04.mmi-troyes.fr                            |
+| Site               | https://moni.ydeloustal.fr                                     |
 | Empreinte SSH hôte | `SHA256:p+az/VlxPOsxFnUtjtNFjR9WuXS/jgzpjbz0bzHUqZw` (ED25519) |
 
 Arborescence sur le VPS :
 
 ```
 /var/www/moni/
-├── current -> releases/1.2.0     lien servi par Apache, basculé atomiquement (rename)
+├── current -> releases/1.2.0     lien servi par nginx (ou Apache), basculé atomiquement (rename)
 └── releases/
     ├── 1.0.0/  1.1.0/  1.1.1/  1.2.0/   les 5 plus récentes sont conservées
 ```
@@ -69,7 +72,7 @@ Dans **Settings > Environments**, crée l'environnement **`Deploy`** :
 | `VPS_USER`        | secret   | environnement `Deploy`    | `deploy`                                                                  |
 | `VPS_PORT`        | secret   | environnement `Deploy`    | Optionnel, port SSH si différent de 22                                    |
 | `EXPO_TOKEN`      | secret   | dépôt (Secrets > Actions) | Jeton d'accès Expo                                                        |
-| `PROD_URL`        | variable | environnement `Deploy`    | URL publique, sans `/` final : `https://moni.mmi24c04.mmi-troyes.fr`      |
+| `PROD_URL`        | variable | environnement `Deploy`    | URL publique, sans `/` final : `https://moni.ydeloustal.fr`               |
 
 Générer les valeurs (sur ton poste) :
 
@@ -97,7 +100,7 @@ gh secret set VPS_KNOWN_HOSTS --env Deploy --body "$(ssh-keyscan -t ed25519 <hos
 gh secret set VPS_HOST --env Deploy --body "<host>"
 gh secret set VPS_USER --env Deploy --body "deploy"
 gh secret set EXPO_TOKEN
-gh variable set PROD_URL --env Deploy --body "https://moni.mmi24c04.mmi-troyes.fr"
+gh variable set PROD_URL --env Deploy --body "https://moni.ydeloustal.fr"
 ```
 
 Après le premier déploiement réussi, supprime `~/.ssh/moni_deploy` de ton poste si tu n'en as plus
@@ -107,12 +110,13 @@ besoin : la clé ne vit plus que dans les secrets GitHub.
 
 ```bash
 # Paquets
-sudo apt update && sudo apt install -y apache2 rsync certbot python3-certbot-apache
+sudo apt update && sudo apt install -y nginx rsync certbot python3-certbot-nginx
+# (avec Apache : apache2 et python3-certbot-apache à la place de nginx et python3-certbot-nginx)
 
 # Utilisateur de déploiement : pas de mot de passe, pas de sudo
 sudo adduser --disabled-password --gecos "Moni deploy" deploy
 
-# Dossiers : seul `deploy` peut écrire dans /var/www/moni ; Apache (www-data) lit seulement
+# Dossiers : seul `deploy` peut écrire dans /var/www/moni ; le serveur web (www-data) lit seulement
 sudo mkdir -p /var/www/moni/releases
 sudo chown -R deploy:deploy /var/www/moni
 sudo chmod 755 /var/www/moni /var/www/moni/releases
@@ -123,7 +127,7 @@ echo "restrict $(cat moni_deploy.pub)" | sudo tee /home/deploy/.ssh/authorized_k
 sudo chown deploy:deploy /home/deploy/.ssh/authorized_keys
 sudo chmod 600 /home/deploy/.ssh/authorized_keys
 
-# Page provisoire, pour qu'Apache et certbot aient un dossier à servir avant le 1er déploiement
+# Page provisoire, pour que le serveur web et certbot aient un dossier à servir avant le 1er déploiement
 sudo -u deploy mkdir -p /var/www/moni/releases/0.0.0
 echo '<!doctype html><title>Moni</title>Bientôt.' | sudo -u deploy tee /var/www/moni/releases/0.0.0/index.html
 sudo -u deploy ln -sfn releases/0.0.0 /var/www/moni/current
@@ -134,6 +138,40 @@ sudo -u deploy ln -sfn releases/0.0.0 /var/www/moni/current
 Vérifie depuis ton poste : `ssh -i ~/.ssh/moni_deploy deploy@<host> 'ls -l /var/www/moni'`.
 
 `deploy` n'a ni sudo ni mot de passe, et ne possède que `/var/www/moni` (et son dossier personnel).
+
+### nginx (serveur actuel)
+
+Sur le VPS, la configuration en service est `/etc/nginx/sites-available/moni.conf`. Elle s'appuie sur
+les snippets communs du serveur (`snippets/mmi-ssl.conf`, `mmi-moni-headers.conf`, `mmi-acme.conf`…),
+qui ajoutent notamment HSTS. `deploy/nginx/moni.conf` en est l'équivalent autonome (sans ces snippets),
+pour réinstaller Moni sur un autre serveur nginx : **ne l'installe pas par-dessus la configuration
+actuelle**, qui fonctionne.
+
+Le certificat Let's Encrypt du sous-domaine s'obtient sans toucher aux fichiers nginx :
+
+```bash
+sudo certbot certonly --nginx -d moni.ydeloustal.fr
+```
+
+Puis, pour installer ou mettre à jour la configuration depuis le dépôt :
+
+```bash
+scp -r deploy/nginx mmi24c04@mmi24c04.mmi-troyes.fr:/tmp/moni-nginx
+ssh -t mmi24c04@mmi24c04.mmi-troyes.fr 'sudo bash /tmp/moni-nginx/install.sh'
+```
+
+`install.sh` vérifie que le certificat existe, sauvegarde le fichier en place (`*.bak-<date>`), installe
+`moni.conf` dans `sites-available` (lien dans `sites-enabled`), ou à défaut dans `conf.d`, et ne
+recharge nginx que si `nginx -t` passe (sinon il restaure l'état précédent). Il exige que
+`/var/www/moni/current` existe déjà.
+
+Mêmes points clés que pour Apache : `root /var/www/moni/current`, `try_files $uri $uri/ /index.html`
+pour le routing côté client, `no-cache` sur `index.html`, `sw.js`, `manifest.webmanifest` et
+`version.txt`, cache long sur `/_expo/static/`. nginx ignore les `add_header` du niveau `server` dans
+un `location` qui en définit : les en-têtes de sécurité sont donc répétés dans chaque `location`.
+
+Après un changement de serveur web, relance le déploiement de la version en ligne : Actions > Release >
+le dernier run > **Re-run all jobs** (ou Actions > Rollback avec la version voulue).
 
 ### Apache
 
@@ -253,6 +291,6 @@ ln -sfn releases/1.1.0 current.tmp && mv -T current.tmp current
   avait migré le format des données locales, l'ancienne version risque de ne plus les lire. Vérifie-le
   avant de revenir en arrière après une migration ;
 - les PWA déjà installées récupèrent la version servie à leur prochaine ouverture en ligne
-  (`index.html` et `sw.js` ne sont jamais mis en cache par Apache) ;
+  (`index.html` et `sw.js` ne sont jamais mis en cache par le serveur web) ;
 - le mobile ne se « rollback » pas : publie un hotfix (et, sur le Play Store, suspends le déploiement
   progressif si besoin).

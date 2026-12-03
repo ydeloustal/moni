@@ -15,6 +15,7 @@ module.exports = defineConfig([
       'android/*',
       'ios/*',
       'public/sw.js',
+      'public/ocr/*',
     ],
   },
   {

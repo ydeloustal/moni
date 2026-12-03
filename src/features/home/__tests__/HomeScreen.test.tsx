@@ -10,6 +10,9 @@ jest.mock('expo-router', () => ({
   router: { push: jest.fn(), back: jest.fn(), canGoBack: () => false },
 }));
 
+// Fixed "today": the expected forecast depends on the month, the test must not break when the clock moves on.
+jest.mock('@/hooks/useToday', () => ({ useToday: () => '2026-11-04' }));
+
 jest.mock('@/services/store/instance', () => {
   const { createBudgetStore } = jest.requireActual('@/services/store/budgetStore');
   const { createSqliteRepository } = jest.requireActual(

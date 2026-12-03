@@ -6,3 +6,4 @@ android
 ios
 package-lock.json
 expo-env.d.ts
+public/ocr
