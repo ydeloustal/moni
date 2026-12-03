@@ -1,5 +1,5 @@
 /**
- * Receipt extraction from OCR lines (phase 0 spike: total and date only).
+ * Receipt extraction from OCR lines: amount paid and date.
  * Pure: no React, no clock, no storage.
  */
 import type { Day } from '@/utils/dates';
@@ -26,6 +26,8 @@ export function normalize(text: string): string {
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
     .toUpperCase()
+    .replace(/Œ/g, 'OE')
+    .replace(/Æ/g, 'AE')
     .replace(/(?<=\d[.,]?)[O]|[O](?=[.,]?\d)/g, '0')
     .replace(/\s+/g, ' ')
     .trim();
@@ -100,19 +102,62 @@ export function guessTotal(lines: readonly TextLine[]): Guess<Cents> | null {
   return max;
 }
 
-const DATE = /\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|\d{2})\b/;
+const NUMERIC_DATE = /\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|\d{2})\b/;
+const MONTHS = [
+  'JANV',
+  'FEVR',
+  'MARS',
+  'AVR',
+  'MAI',
+  'JUIN',
+  'JUIL',
+  'AOUT',
+  'SEPT',
+  'OCT',
+  'NOV',
+  'DEC',
+];
+// "21 NOV 2026", "21 novembre 2026", "3 févr. 26" (normalized: no accents, uppercase).
+const WORD_DATE =
+  /\b(\d{1,2}) (JANV|JAN|FEVR|FEV|MARS|MAR|AVR|MAI|JUIN|JUIL|AOUT|SEPT|SEP|OCT|NOV|DEC)[A-Z]*\.? (\d{4}|\d{2})\b/;
+const MONTH_ALIASES: Record<string, string> = {
+  JAN: 'JANV',
+  FEV: 'FEVR',
+  MAR: 'MARS',
+  SEP: 'SEPT',
+};
 
-/** First plausible date (day/month/year, French order). */
-export function guessDate(lines: readonly TextLine[]): Guess<Day> | null {
+function toDay(day: number, month: number, yearText: string): Day | null {
+  const year = yearText.length === 2 ? 2000 + Number(yearText) : Number(yearText);
+  if (day < 1 || day > 31 || month < 1 || month > 12 || year < 2000 || year > 2099) return null;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${year}-${pad(month)}-${pad(day)}`;
+}
+
+/**
+ * First plausible date (day/month/year, French order). With `today`, a date in the future
+ * (a misread, or a due date) is only kept when no past date exists, with a low confidence.
+ */
+export function guessDate(lines: readonly TextLine[], today?: Day): Guess<Day> | null {
+  let future: Guess<Day> | null = null;
   for (let i = 0; i < lines.length; i++) {
-    const m = DATE.exec(normalize(lines[i]!.text));
-    if (!m) continue;
-    const day = Number(m[1]);
-    const month = Number(m[2]);
-    const year = m[3]!.length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
-    if (day < 1 || day > 31 || month < 1 || month > 12 || year < 2000 || year > 2099) continue;
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return { value: `${year}-${pad(month)}-${pad(day)}`, confidence: 'high', line: i };
+    const text = normalize(lines[i]!.text);
+    const candidates: (Day | null)[] = [];
+    for (const m of text.matchAll(new RegExp(NUMERIC_DATE, 'g'))) {
+      candidates.push(toDay(Number(m[1]), Number(m[2]), m[3]!));
+    }
+    for (const m of text.matchAll(new RegExp(WORD_DATE, 'g'))) {
+      const month = MONTHS.indexOf(MONTH_ALIASES[m[2]!] ?? m[2]!) + 1;
+      candidates.push(toDay(Number(m[1]), month, m[3]!));
+    }
+    for (const day of candidates) {
+      if (!day) continue;
+      if (today && day > today) {
+        future ??= { value: day, confidence: 'low', line: i };
+        continue;
+      }
+      return { value: day, confidence: 'high', line: i };
+    }
   }
-  return null;
+  return future;
 }

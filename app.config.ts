@@ -13,6 +13,10 @@ import pkg from './package.json';
  *
  * Set APP_VARIANT=development (or use the EAS "development" profile) for a dev build.
  */
+// Shared by expo-camera (QR transfer) and expo-image-picker (receipt photos): one camera usage text.
+const CAMERA_PERMISSION =
+  'Moni utilise la caméra pour scanner les QR codes d’un transfert entre tes appareils et pour photographier un ticket ou une facture. La lecture se fait sur ton appareil ; aucune image n’est conservée.';
+
 const IS_DEV_BUILD =
   process.env.APP_VARIANT === 'development' || process.env.EAS_BUILD_PROFILE === 'development';
 
@@ -123,10 +127,18 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     [
       'expo-camera',
       {
-        cameraPermission:
-          'Moni utilise la caméra uniquement pour scanner les QR codes d’un transfert entre tes appareils. Aucune image n’est enregistrée.',
+        cameraPermission: CAMERA_PERMISSION,
         microphonePermission: false,
         recordAudioAndroid: false,
+      },
+    ],
+    [
+      'expo-image-picker',
+      {
+        cameraPermission: CAMERA_PERMISSION,
+        photosPermission:
+          'Moni ouvre tes photos seulement quand tu choisis l’image d’un ticket ou d’une facture à lire. Elle est lue sur ton appareil puis oubliée.',
+        microphonePermission: false,
       },
     ],
     [

@@ -26,6 +26,12 @@ export function PrivacyScreen() {
               : ' Sur Android, la permission Internet n’est même pas demandée.'}
           </AppText>
         </Card>
+        <Card title="Lecture de tickets">
+          <AppText tone="ink2">
+            La photo, l’image ou le PDF d’un ticket est lu sur ton appareil, sans connexion, puis
+            supprimé. Seule l’opération que tu valides est enregistrée.
+          </AppText>
+        </Card>
         <Card title="Où sont mes données ?">
           <AppText tone="ink2">{STORAGE}</AppText>
         </Card>
