@@ -146,7 +146,6 @@ export function TopBar({ title }: { title: string }) {
         <MonthPicker />
       </View>
       <SavedDot />
-      <PressIcon icon="scan" label="Scanner un ticket" onPress={openScan} testID="open-scan" />
       <PressIcon icon="gear" label="Réglages" onPress={openSettings} testID="open-settings" />
     </View>
   );
