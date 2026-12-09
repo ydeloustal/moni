@@ -20,7 +20,7 @@ export interface AppTextProps extends TextProps {
   variant?: TextVariant;
   tone?: TextTone;
   weight?: TextStyle['fontWeight'];
-  /** Tabular digits, so that amounts line up (not on the big hero/display sizes). */
+  /** Marks an amount or figure (lining digits). */
   numeric?: boolean;
   align?: TextStyle['textAlign'];
 }
@@ -41,11 +41,9 @@ export function AppText({
     typography[variant],
     { color: toneColor(c, tone) },
     weight ? { fontWeight: weight } : null,
-    // Tabular digits line amounts up in lists, but Schibsted Grotesk also widens the comma: a
-    // single big amount (hero, display) keeps proportional digits.
-    numeric && variant !== 'hero' && variant !== 'display'
-      ? { fontVariant: ['tabular-nums'] }
-      : null,
+    // No tabular digits: Schibsted Grotesk widens the comma with them ("5 , 61 €"). Amounts are
+    // right-aligned, so lists stay tidy with proportional digits.
+    numeric ? { fontVariant: ['lining-nums'] } : null,
     align ? { textAlign: align } : null,
     style,
   ]) as TextStyle;
