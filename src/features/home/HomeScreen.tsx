@@ -10,6 +10,7 @@ import {
   DayChip,
   Grid,
   Hero,
+  HeroAmount,
   HeroTile,
   Icon,
   LineChart,
@@ -200,15 +201,12 @@ export function HomeScreen() {
               </AppText>
             </Pressable>
           </Row>
-          <AppText
-            variant="hero"
-            tone={data.balance < 0 ? 'heroBad' : 'onHero'}
-            numeric
-            accessibilityLabel={`Solde actuel : ${formatMoney(data.balance)}`}
+          <HeroAmount
+            text={formatMoney(data.balance)}
+            bad={data.balance < 0}
+            label={`Solde actuel : ${formatMoney(data.balance)}`}
             testID="home-current-balance"
-          >
-            {formatMoney(data.balance)}
-          </AppText>
+          />
           <Row style={{ gap: 6 }}>
             <Icon name="check" size={16} color={c.heroGood} strokeWidth={2.4} />
             <AppText variant="caption" tone="heroMuted">

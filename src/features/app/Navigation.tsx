@@ -27,13 +27,35 @@ function PressIcon({
   label,
   onPress,
   testID,
+  round,
 }: {
   icon: IconName;
   label: string;
   onPress: () => void;
   testID?: string;
+  /** White round button with a fine border (top bar actions). */
+  round?: boolean;
 }) {
   const c = useColors();
+  if (round) {
+    return (
+      <Pressable
+        onPress={onPress}
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        testID={testID}
+        style={(s: InteractionState) => [
+          styles.roundBtn,
+          {
+            backgroundColor: s.hovered || s.pressed ? c.sunken : c.surface,
+            borderColor: s.focused ? c.focus : c.line,
+          },
+        ]}
+      >
+        <Icon name={icon} size={20} color={c.ink} strokeWidth={2} />
+      </Pressable>
+    );
+  }
   return (
     <Pressable
       onPress={onPress}
@@ -143,10 +165,12 @@ export function TopBar({ title }: { title: string }) {
         <Logo size={40} />
       </Pressable>
       <View style={{ flex: 1, alignItems: 'center' }}>
-        <MonthPicker />
+        <View style={[styles.monthPill, { backgroundColor: c.surface, borderColor: c.line }]}>
+          <MonthPicker />
+        </View>
       </View>
       <SavedDot />
-      <PressIcon icon="gear" label="Réglages" onPress={openSettings} testID="open-settings" />
+      <PressIcon round icon="gear" label="Réglages" onPress={openSettings} testID="open-settings" />
     </View>
   );
 }
@@ -351,6 +375,19 @@ const styles = StyleSheet.create({
   logo: { width: 40, height: 40, borderRadius: 10 },
   month: { flexDirection: 'row', alignItems: 'center' },
   monthBox: { borderWidth: 1, borderRadius: radius.md, padding: 2 },
+  monthPill: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.pill,
+    paddingHorizontal: 2,
+  },
+  roundBtn: {
+    width: TOUCH_TARGET,
+    height: TOUCH_TARGET,
+    borderRadius: TOUCH_TARGET / 2,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   iconBtn: {
     width: TOUCH_TARGET,
     height: TOUCH_TARGET,
