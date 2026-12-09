@@ -151,7 +151,11 @@ export function TopBar({ title }: { title: string }) {
   );
 }
 
-/** Bottom bar (phones, tablets): two tabs, the add button, two tabs. */
+/**
+ * Bottom bar (phones, tablets): two tabs, the add button, two tabs. The add button is a dark
+ * square that stays inside the bar (no overlap, no shadow); the active tab gets an accent line
+ * on the bar's top edge, a tinted pill and a bold label.
+ */
 export function BottomBar({ state, navigateToTab, insets }: BottomTabBarProps) {
   const c = useColors();
   const items = state.routes.map((route, i) => {
@@ -173,14 +177,25 @@ export function BottomBar({ state, navigateToTab, insets }: BottomTabBarProps) {
           { borderColor: s.focused ? c.focus : 'transparent' },
         ]}
       >
+        {focused ? (
+          <View
+            testID={`tab-indicator-${route.name}`}
+            style={[styles.tabIndicator, { backgroundColor: c.accentSolid }]}
+          />
+        ) : null}
         <View style={[styles.tabPill, { backgroundColor: focused ? c.accentBg : c.surface }]}>
-          <Icon name={meta.icon} size={24} color={focused ? c.accent : c.muted} strokeWidth={2} />
+          <Icon
+            name={meta.icon}
+            size={24}
+            color={focused ? c.accent : c.muted}
+            strokeWidth={focused ? 2.4 : 2}
+          />
         </View>
         <AppText
           style={{
             fontSize: 12,
             lineHeight: 16,
-            fontWeight: '600',
+            fontWeight: focused ? '700' : '600',
             color: focused ? c.accent : c.muted,
           }}
           numberOfLines={1}
@@ -210,15 +225,15 @@ export function BottomBar({ state, navigateToTab, insets }: BottomTabBarProps) {
           accessibilityLabel="Ajouter une opération"
           testID="add-operation"
           style={(s: InteractionState) => [
-            styles.fab,
+            styles.add,
             {
-              backgroundColor: c.primary,
-              borderColor: s.focused ? c.focus : c.primary,
+              backgroundColor: c.ink,
+              borderColor: s.focused ? c.focus : c.ink,
               opacity: s.pressed ? 0.85 : 1,
             },
           ]}
         >
-          <Icon name="plus" size={28} color={c.onPrimary} strokeWidth={2.4} />
+          <Icon name="plus" size={26} color={c.bg} strokeWidth={2.6} />
         </Pressable>
         {items.slice(half)}
       </View>
@@ -363,7 +378,14 @@ const styles = StyleSheet.create({
     minHeight: 52,
     borderRadius: radius.md,
     borderWidth: 2,
-    overflow: 'hidden',
+  },
+  tabIndicator: {
+    position: 'absolute',
+    top: -space.sm - 2,
+    width: 24,
+    height: 3,
+    borderBottomLeftRadius: 3,
+    borderBottomRightRadius: 3,
   },
   tabPill: {
     width: 56,
@@ -373,16 +395,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  fab: {
-    width: 60,
-    height: 60,
-    borderRadius: 20,
+  add: {
+    width: 56,
+    height: 52,
+    borderRadius: 16,
     borderWidth: 2,
-    marginTop: -30,
-    marginHorizontal: space.xs,
+    marginHorizontal: space.sm,
     alignItems: 'center',
     justifyContent: 'center',
-    boxShadow: '0 10px 24px rgba(15, 23, 42, 0.28)',
   },
   side: {
     width: SIDE_NAVIGATION_WIDTH + 12,

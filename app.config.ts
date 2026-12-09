@@ -31,8 +31,8 @@ const APP_VERSION = pkg.version;
 const EAS_PROJECT_ID = 'a354609d-112f-47a5-80c0-77b3a4dcd4ac';
 
 const APP_ID = 'fr.moni.app';
-const BRAND_LIGHT = '#f6f7f9';
-const BRAND_DARK = '#0f172a';
+const BRAND_LIGHT = '#f1f1f3';
+const BRAND_DARK = '#151517';
 
 const BLOCKED_ANDROID_PERMISSIONS = [
   ...(IS_DEV_BUILD ? [] : ['android.permission.INTERNET']),
@@ -124,6 +124,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     'expo-router',
     'expo-sqlite',
     'expo-sharing',
+    'expo-font',
     [
       'expo-camera',
       {
