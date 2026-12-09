@@ -60,7 +60,7 @@ Personne, pas même l'éditeur, n'a accès à tes données.
 
 ### Direction artistique
 
-Depuis la version 1.4, Moni adopte une identité sobre et graphique, inspirée du portfolio de son éditeur.
+Depuis la version 1.4, Moni adopte une identité sobre et graphique, inspirée du portfolio de son éditeur. La version 1.5 l'étend à tous les écrans et change de logo.
 
 | Élément         | Choix                                                                                                                                                |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -70,7 +70,8 @@ Depuis la version 1.4, Moni adopte une identité sobre et graphique, inspirée d
 | **Accent**      | **indigo** `#5b3ff0` par défaut, pour les boutons principaux et l'onglet actif ; au choix : pétrole, corail, lime, menthe, orange ou neutre          |
 | **Formes**      | grands arrondis (22 à 26 px pour les cartes), boutons en pilule, traits fins, presque pas d'ombres                                                   |
 | **Navigation**  | quatre onglets et, au centre, un bouton carré foncé « Ajouter une opération » intégré à la barre ; l'onglet actif est souligné par un trait d'accent |
-| **Logo**        | un « m » blanc sur une pièce indigo, posée sur une tuile noire                                                                                       |
+| **Écrans**      | catégories en pastilles d'icône colorées, montant en grand dans les fenêtres de saisie, cases cochées à la couleur d'accent                          |
+| **Logo**        | « Flux » : deux vagues, l'argent qui entre (indigo) et celui qui sort (lime), sur une tuile noire                                                    |
 
 Toutes les paires texte / fond respectent le contraste WCAG AA (4,5:1) dans les deux thèmes ; un test le vérifie.
 

@@ -26,9 +26,9 @@
 
   <!-- Logo -->
   <g transform="translate(88 74) scale(0.09375)">
-    <rect width="1024" height="1024" rx="230" fill="#1c2431" stroke="#2b3545" stroke-width="12"/>
-    <circle cx="512" cy="512" r="300" fill="#5b3ff0"/>
-    <path d="M362 610V490a75 75 0 0 1 150 0v120M512 490a75 75 0 0 1 150 0v120" fill="none" stroke="#ffffff" stroke-width="80" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect width="1024" height="1024" rx="230" fill="#151517" stroke="#2d2e34" stroke-width="12"/>
+    <path d="M222 417c95-90 195-90 290 0s195 90 290 0" fill="none" stroke="#5b3ff0" stroke-width="96" stroke-linecap="round"/>
+    <path d="M222 607c95-90 195-90 290 0s195 90 290 0" fill="none" stroke="#c4f03c" stroke-width="96" stroke-linecap="round"/>
   </g>
 
   <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif">
