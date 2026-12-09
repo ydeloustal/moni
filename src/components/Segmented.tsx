@@ -70,11 +70,11 @@ export function Segmented<T extends string | number>({
 
 const styles = StyleSheet.create({
   selected: { boxShadow: '0 1px 3px rgba(15, 23, 42, 0.12)' },
-  group: { flexDirection: 'row', borderRadius: radius.md, padding: 4, gap: 4 },
+  group: { flexDirection: 'row', borderRadius: radius.pill, padding: 3, gap: 3 },
   item: {
     minHeight: TOUCH_TARGET - 6,
     paddingHorizontal: space.md,
-    borderRadius: radius.sm,
+    borderRadius: radius.pill,
     overflow: 'hidden',
     borderWidth: 2,
     alignItems: 'center',

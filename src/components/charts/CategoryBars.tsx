@@ -2,7 +2,9 @@ import { StyleSheet, View } from 'react-native';
 import type { Category } from '@/types/domain';
 import { formatMoney, type Cents } from '@/utils/money';
 import { radius, space, useColors } from '@/theme';
+import { categoryIcon } from '@/features/categories/categoryIcon';
 import { AppText } from '../AppText';
+import { Pastille } from '../Pastille';
 
 /** Horizontal bars by category: readable as text, accessible without the graphics. */
 export function CategoryBars({ rows }: { rows: { category: Category; amount: Cents }[] }) {
@@ -21,7 +23,7 @@ export function CategoryBars({ rows }: { rows: { category: Category; amount: Cen
             style={{ gap: space.xs }}
           >
             <View style={styles.row}>
-              <View style={[styles.dot, { backgroundColor: r.category.color }]} />
+              <Pastille icon={categoryIcon(r.category.name)} color={r.category.color} size={30} />
               <AppText style={{ flex: 1 }} numberOfLines={1}>
                 {r.category.name}
               </AppText>
@@ -49,7 +51,6 @@ export function CategoryBars({ rows }: { rows: { category: Category; amount: Cen
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
-  dot: { width: 12, height: 12, borderRadius: 6 },
   track: { height: 8, borderRadius: radius.pill, overflow: 'hidden' },
   fill: { height: '100%', borderRadius: radius.pill },
 });
