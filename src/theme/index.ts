@@ -1,7 +1,9 @@
 export { ACCENTS, darkPalette, lightPalette, paletteFor, type Palette } from './colors';
 export {
   breakpoints,
+  FONT_FAMILIES,
   fontFamily,
+  fontFor,
   MAX_CONTENT_WIDTH,
   SIDE_NAVIGATION_WIDTH,
   radius,

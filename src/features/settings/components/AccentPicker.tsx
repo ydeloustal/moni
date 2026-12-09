@@ -5,7 +5,7 @@ import type { InteractionState } from '@/components/pressable';
 import { ACCENT_NAMES, type AccentPreference } from '@/services/preferences/preferences';
 import { ACCENTS, radius, space, TOUCH_TARGET, useTheme } from '@/theme';
 
-/** Choice of the menu accent colour: one labelled swatch per colour (radio group). */
+/** Choice of the accent colour (menus and primary buttons): one labelled swatch per colour (radio group). */
 export function AccentPicker({
   value,
   onChange,
@@ -17,11 +17,11 @@ export function AccentPicker({
   return (
     <View style={{ gap: space.xs }}>
       <AppText variant="label" tone="ink2">
-        Couleur des menus
+        {"Couleur d'accent"}
       </AppText>
       <View
         accessibilityRole="radiogroup"
-        accessibilityLabel="Couleur des menus"
+        accessibilityLabel="Couleur d'accent"
         style={styles.group}
       >
         {ACCENT_NAMES.map(name => {

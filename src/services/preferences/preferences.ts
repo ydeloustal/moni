@@ -6,8 +6,14 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 export type HistoryRange = 6 | 12;
-/** Accent colour of the navigation menus (tab bar / side menu). */
-export const ACCENT_NAMES = ['ink', 'blue', 'green', 'violet', 'orange', 'pink'] as const;
+/** Accent colour of the menus and primary buttons. */
+export const ACCENT_NAMES = ['indigo', 'teal', 'coral', 'lime', 'green', 'orange', 'ink'] as const;
+/** Accents removed in 1.4.0, mapped to their closest replacement so saved choices survive. */
+const LEGACY_ACCENTS: Record<string, AccentPreference> = {
+  blue: 'indigo',
+  violet: 'indigo',
+  pink: 'coral',
+};
 export type AccentPreference = (typeof ACCENT_NAMES)[number];
 
 export interface Preferences {
@@ -16,7 +22,11 @@ export interface Preferences {
   historyRange: HistoryRange;
 }
 
-export const DEFAULT_PREFERENCES: Preferences = { theme: 'system', accent: 'ink', historyRange: 6 };
+export const DEFAULT_PREFERENCES: Preferences = {
+  theme: 'system',
+  accent: 'indigo',
+  historyRange: 6,
+};
 
 const KEY = 'moni.preferences.v1';
 
@@ -31,7 +41,7 @@ export function parsePreferences(raw: string | null): Preferences {
           : DEFAULT_PREFERENCES.theme,
       accent: ACCENT_NAMES.includes(p.accent as AccentPreference)
         ? (p.accent as AccentPreference)
-        : DEFAULT_PREFERENCES.accent,
+        : (LEGACY_ACCENTS[String(p.accent)] ?? DEFAULT_PREFERENCES.accent),
       historyRange: p.historyRange === 12 ? 12 : 6,
     };
   } catch {
