@@ -56,7 +56,23 @@ Personne, pas même l'éditeur, n'a accès à tes données.
 - **Objectifs** : montant visé, progression, délai estimé, et un simulateur d'épargne.
 - **Verrouillage** : code à 6 chiffres ou biométrie (Face ID, empreinte).
 - **Sauvegarde et transfert** : sauvegarde chiffrée, exports pour tableur, copie vers un autre appareil par QR codes.
-- **Thème clair ou sombre** et six couleurs d'accent.
+- **Thème clair ou sombre** et sept couleurs d'accent (indigo par défaut).
+
+### Direction artistique
+
+Depuis la version 1.4, Moni adopte une identité sobre et graphique, inspirée du portfolio de son éditeur.
+
+| Élément         | Choix                                                                                                                                                |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Typographie** | [Schibsted Grotesk](https://fonts.google.com/specimen/Schibsted+Grotesk), intégrée à l'app (aucun téléchargement), titres serrés en gras             |
+| **Fonds**       | gris clair `#f1f1f3` et cartes blanches ; en sombre, `#18191c` et `#222327`                                                                          |
+| **Bandeau**     | carte du solde et logo sur un noir doux `#151517`                                                                                                    |
+| **Accent**      | **indigo** `#5b3ff0` par défaut, pour les boutons principaux et l'onglet actif ; au choix : pétrole, corail, lime, menthe, orange ou neutre          |
+| **Formes**      | grands arrondis (22 à 26 px pour les cartes), boutons en pilule, traits fins, presque pas d'ombres                                                   |
+| **Navigation**  | quatre onglets et, au centre, un bouton carré foncé « Ajouter une opération » intégré à la barre ; l'onglet actif est souligné par un trait d'accent |
+| **Logo**        | un « m » blanc sur une pièce indigo, posée sur une tuile noire                                                                                       |
+
+Toutes les paires texte / fond respectent le contraste WCAG AA (4,5:1) dans les deux thèmes ; un test le vérifie.
 
 ![Schéma : les données restent sur l'appareil, aucun serveur ne les reçoit ; elles n'en sortent que par une sauvegarde chiffrée ou un transfert QR décidés par l'utilisateur.](docs/images/privacy.svg)
 

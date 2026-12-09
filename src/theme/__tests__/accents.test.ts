@@ -14,24 +14,29 @@ function contrast(a: string, b: string): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-describe('menu accents', () => {
+describe('accents', () => {
   it.each(ACCENT_NAMES)('%s stays readable (4.5:1) in both modes', name => {
     for (const [scheme, base] of [
       ['light', lightPalette],
       ['dark', darkPalette],
     ] as const) {
-      const { fg, bg } = ACCENTS[name][scheme];
+      const { fg, bg, solid, onSolid } = ACCENTS[name][scheme];
       expect(contrast(fg, bg)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(onSolid, solid)).toBeGreaterThanOrEqual(4.5);
       expect(contrast(fg, base.surface)).toBeGreaterThanOrEqual(4.5);
     }
   });
 
   it('applies the accent without touching the other tokens', () => {
-    const p = paletteFor('dark', 'blue');
-    expect(p.accent).toBe(ACCENTS.blue.dark.fg);
-    expect(p.accentBg).toBe(ACCENTS.blue.dark.bg);
+    const p = paletteFor('dark', 'teal');
+    expect(p.accent).toBe(ACCENTS.teal.dark.fg);
+    expect(p.accentBg).toBe(ACCENTS.teal.dark.bg);
+    expect(p.primary).toBe(ACCENTS.teal.dark.solid);
+    expect(p.onPrimary).toBe(ACCENTS.teal.dark.onSolid);
     expect(p.bg).toBe(darkPalette.bg);
-    expect(paletteFor('light', 'ink')).toEqual(lightPalette);
+    // Indigo is the default: the base palettes already carry it.
+    expect(paletteFor('light', 'indigo')).toEqual(lightPalette);
+    expect(paletteFor('dark', 'indigo')).toEqual(darkPalette);
   });
 });
 
