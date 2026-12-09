@@ -37,6 +37,8 @@ export interface Palette {
   /** Active navigation item: text/icon colour and its background (from the accent preference). */
   accent: string;
   accentBg: string;
+  /** Solid accent fill (active indicator, swatches). */
+  accentSolid: string;
   /** Large summary card ("Solde actuel"): dark in both modes. */
   hero: string;
   heroLine: string;
@@ -48,66 +50,86 @@ export interface Palette {
 }
 
 /**
- * Menu accent colours. Each `fg` meets 4.5:1 on its `bg` and on `surface`, in both modes,
- * so the 12 px tab labels stay readable.
+ * Accent colours. `fg` (text/icons) meets 4.5:1 on its `bg` and on `surface`, in both modes,
+ * so the 12 px tab labels stay readable. `solid` is the filled version used by primary buttons;
+ * `onSolid` is the text drawn on it (4.5:1 or more).
  */
+interface AccentShade {
+  fg: string;
+  bg: string;
+  solid: string;
+  onSolid: string;
+}
+
 export const ACCENTS: Record<
   AccentPreference,
-  { label: string; light: { fg: string; bg: string }; dark: { fg: string; bg: string } }
+  { label: string; light: AccentShade; dark: AccentShade }
 > = {
-  ink: {
-    label: 'Neutre',
-    light: { fg: '#0f172a', bg: '#e8ebf0' },
-    dark: { fg: '#eef1f5', bg: '#252c38' },
+  indigo: {
+    label: 'Indigo',
+    light: { fg: '#4a2fd6', bg: '#ebe7fd', solid: '#5b3ff0', onSolid: '#ffffff' },
+    dark: { fg: '#b8a8ff', bg: '#2a2350', solid: '#9a85ff', onSolid: '#141416' },
   },
-  blue: {
-    label: 'Bleu',
-    light: { fg: '#1d5bb0', bg: '#e3edfb' },
-    dark: { fg: '#8dbaf6', bg: '#1b2b45' },
+  teal: {
+    label: 'Pétrole',
+    light: { fg: '#0b6266', bg: '#dcf1f1', solid: '#0f7c80', onSolid: '#ffffff' },
+    dark: { fg: '#6ed8d8', bg: '#133436', solid: '#3cc4c4', onSolid: '#141416' },
+  },
+  coral: {
+    label: 'Corail',
+    light: { fg: '#b81b44', bg: '#fde4ea', solid: '#d42a55', onSolid: '#ffffff' },
+    dark: { fg: '#ff9bb0', bg: '#3a1a24', solid: '#ff6f8f', onSolid: '#141416' },
+  },
+  lime: {
+    label: 'Lime',
+    light: { fg: '#4d6b00', bg: '#eef8cf', solid: '#c4f03c', onSolid: '#141416' },
+    dark: { fg: '#d4ff4f', bg: '#2a3310', solid: '#d4ff4f', onSolid: '#141416' },
   },
   green: {
-    label: 'Vert',
-    light: { fg: '#11683a', bg: '#dff3e7' },
-    dark: { fg: '#62d595', bg: '#15301f' },
-  },
-  violet: {
-    label: 'Violet',
-    light: { fg: '#5a3bc2', bg: '#ece7fd' },
-    dark: { fg: '#b6a5fb', bg: '#2a2347' },
+    label: 'Menthe',
+    light: { fg: '#11683a', bg: '#dcf3e9', solid: '#15805a', onSolid: '#ffffff' },
+    dark: { fg: '#7ee8bd', bg: '#133026', solid: '#4fdca4', onSolid: '#141416' },
   },
   orange: {
     label: 'Orange',
-    light: { fg: '#9c4510', bg: '#fde9dc' },
-    dark: { fg: '#f6a670', bg: '#3a2416' },
+    light: { fg: '#9c4510', bg: '#fde9dc', solid: '#c2410c', onSolid: '#ffffff' },
+    dark: { fg: '#ffa266', bg: '#3a2416', solid: '#ff8a3d', onSolid: '#141416' },
   },
-  pink: {
-    label: 'Rose',
-    light: { fg: '#a3216a', bg: '#fbe4f0' },
-    dark: { fg: '#f290c3', bg: '#3a1a2b' },
+  ink: {
+    label: 'Neutre',
+    light: { fg: '#141416', bg: '#e9e9ed', solid: '#141416', onSolid: '#ffffff' },
+    dark: { fg: '#f3f3f5', bg: '#2d2e34', solid: '#f3f3f5', onSolid: '#141416' },
   },
 };
 
-/** Base palette for a colour scheme, with the chosen menu accent applied. */
+/** Base palette for a colour scheme, with the chosen accent applied (menus and primary buttons). */
 export function paletteFor(scheme: 'light' | 'dark', accent: AccentPreference): Palette {
   const base = scheme === 'dark' ? darkPalette : lightPalette;
   const a = ACCENTS[accent][scheme];
-  return { ...base, accent: a.fg, accentBg: a.bg };
+  return {
+    ...base,
+    accent: a.fg,
+    accentBg: a.bg,
+    accentSolid: a.solid,
+    primary: a.solid,
+    onPrimary: a.onSolid,
+  };
 }
 
 export const lightPalette: Palette = {
-  bg: '#f6f7f9',
+  bg: '#f1f1f3',
   surface: '#ffffff',
-  sunken: '#f1f3f6',
-  chip: '#e8ebf0',
-  line: '#e7e9ee',
-  lineStrong: '#d5d9e0',
-  ink: '#0f172a',
-  ink2: '#3f4a5c',
-  muted: '#5b6577',
-  link: '#1d4ed8',
-  primary: '#0f172a',
+  sunken: '#f5f5f7',
+  chip: '#e9e9ed',
+  line: '#e6e6ea',
+  lineStrong: '#d0d0d7',
+  ink: '#141416',
+  ink2: '#3d3d45',
+  muted: '#62626b',
+  link: '#4a2fd6',
+  primary: '#5b3ff0',
   onPrimary: '#ffffff',
-  inc: '#2563eb',
+  inc: '#5b3ff0',
   exp: '#ea580c',
   save: '#10b981',
   good: '#15803d',
@@ -119,59 +141,61 @@ export const lightPalette: Palette = {
   bad: '#b91c1c',
   badBg: '#fef2f2',
   badLine: '#fecaca',
-  info: '#1d4ed8',
-  infoBg: '#eff6ff',
-  infoLine: '#cfe0fb',
-  focus: '#2563eb',
-  scrim: 'rgba(15, 23, 42, 0.5)',
-  accent: '#0f172a',
-  accentBg: '#e8ebf0',
-  hero: '#0f172a',
-  heroLine: '#0f172a',
+  info: '#4a2fd6',
+  infoBg: '#f2f0fe',
+  infoLine: '#d9d2fc',
+  focus: '#5b3ff0',
+  scrim: 'rgba(20, 20, 22, 0.5)',
+  accent: '#4a2fd6',
+  accentBg: '#ebe7fd',
+  accentSolid: '#5b3ff0',
+  hero: '#151517',
+  heroLine: '#151517',
   onHero: '#ffffff',
-  heroMuted: '#cbd5e1',
-  heroTile: 'rgba(255, 255, 255, 0.08)',
-  heroGood: '#4ade80',
-  heroBad: '#fca5a5',
+  heroMuted: '#b4b5bd',
+  heroTile: 'rgba(255, 255, 255, 0.075)',
+  heroGood: '#6fd49a',
+  heroBad: '#ff8f84',
 };
 
 export const darkPalette: Palette = {
-  bg: '#0b0f17',
-  surface: '#141a23',
-  sunken: '#1c2431',
-  chip: '#252c38',
-  line: '#252c38',
-  lineStrong: '#3a4456',
-  ink: '#eef1f5',
-  ink2: '#b6c0ce',
-  muted: '#9aa4b2',
-  link: '#93c5fd',
-  primary: '#eef1f5',
-  onPrimary: '#0b0f17',
-  inc: '#60a5fa',
+  bg: '#18191c',
+  surface: '#222327',
+  sunken: '#2a2b30',
+  chip: '#2d2e34',
+  line: '#34353b',
+  lineStrong: '#4a4b52',
+  ink: '#f3f3f5',
+  ink2: '#c4c4cb',
+  muted: '#a3a4ad',
+  link: '#b8a8ff',
+  primary: '#9a85ff',
+  onPrimary: '#141416',
+  inc: '#9a85ff',
   exp: '#fb923c',
   save: '#34d399',
-  good: '#4ade80',
-  goodBg: '#12291c',
+  good: '#6fd49a',
+  goodBg: '#14291d',
   goodLine: '#1f4a31',
   warn: '#fbbf24',
   warnBg: '#2a2210',
   warnLine: '#5c4415',
-  bad: '#f87171',
+  bad: '#ff8f84',
   badBg: '#2e1513',
   badLine: '#5b2420',
-  info: '#93c5fd',
-  infoBg: '#13213b',
-  infoLine: '#23395f',
-  focus: '#93c5fd',
+  info: '#b8a8ff',
+  infoBg: '#231f3d',
+  infoLine: '#3a3266',
+  focus: '#b8a8ff',
   scrim: 'rgba(0, 0, 0, 0.6)',
-  accent: '#eef1f5',
-  accentBg: '#252c38',
-  hero: '#1c2431',
-  heroLine: '#2b3545',
+  accent: '#b8a8ff',
+  accentBg: '#2a2350',
+  accentSolid: '#9a85ff',
+  hero: '#2d2e34',
+  heroLine: '#3a3b42',
   onHero: '#ffffff',
-  heroMuted: '#b6c0ce',
-  heroTile: 'rgba(255, 255, 255, 0.05)',
-  heroGood: '#4ade80',
-  heroBad: '#fca5a5',
+  heroMuted: '#c4c4cb',
+  heroTile: 'rgba(255, 255, 255, 0.065)',
+  heroGood: '#6fd49a',
+  heroBad: '#ff8f84',
 };

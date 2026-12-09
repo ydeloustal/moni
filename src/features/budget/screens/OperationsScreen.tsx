@@ -16,6 +16,7 @@ import {
   Segmented,
   Stat,
 } from '@/components';
+import { CategoryPastille } from '@/features/categories/components/CategoryPastille';
 import { categoryOf } from '@/features/categories/domain/defaults';
 import { commit, useBudget } from '@/hooks/useBudget';
 import { useLayout } from '@/hooks/useLayout';
@@ -199,6 +200,13 @@ export function OperationsScreen() {
                 <View key={r.id}>
                   {i > 0 ? <Divider /> : null}
                   <ListRow
+                    left={
+                      <CategoryPastille
+                        category={
+                          r.kind === 'exp' ? categoryOf(state.categories, r.categoryId) : null
+                        }
+                      />
+                    }
                     title={r.active ? r.name : `${r.name} (coupée)`}
                     subtitle={[
                       `le ${r.day === 31 ? 'dernier jour' : r.day}`,

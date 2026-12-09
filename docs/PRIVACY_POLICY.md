@@ -27,9 +27,19 @@ L'éditeur n'a accès à **aucune** de ces données : elles ne lui sont jamais e
 
 L'application ne contacte aucun serveur : pas de compte, pas de synchronisation, pas de mise à jour à distance, pas
 de téléchargement de taux, pas de polices ni d'images externes. Sur Android, l'application ne demande même pas la
-permission d'accès à Internet (sa seule permission sensible est la caméra, pour le transfert par QR code). Dans un navigateur, une politique de sécurité du contenu interdit à la page toute
+permission d'accès à Internet (sa seule permission sensible est la caméra, pour le transfert par QR code et la photo d'un ticket). Dans un navigateur, une politique de sécurité du contenu interdit à la page toute
 requête réseau ; seule la version web elle-même est chargée depuis son hébergeur, comme n'importe quel site (cet
 hébergeur peut voir l'adresse IP de la connexion, comme pour toute page web, mais ne reçoit aucune donnée de budget).
+
+## Lecture de tickets, factures et devis
+
+Tu peux photographier un ticket de caisse, ou choisir une image ou un PDF (facture, devis, capture d'écran), pour
+que Moni pré-remplisse une dépense. Le texte est lu **sur ton appareil** : ML Kit de Google (modèle intégré à
+l'application, sans téléchargement ni connexion) sur Android, Vision d'Apple sur iPhone, et Tesseract.js dans le
+navigateur (moteur servi par le site lui-même, puis gardé en cache pour fonctionner hors ligne). L'image ou le PDF
+n'est ni envoyé, ni conservé : la copie temporaire est supprimée juste après la lecture. Seule l'opération que tu
+valides est enregistrée, comme si tu l'avais saisie à la main. Moni n'accède à tes photos que pour l'image que tu
+choisis, et ne lit jamais ta galerie.
 
 ## Transfert entre appareils
 
@@ -38,7 +48,7 @@ l'appareil qui envoie affiche une suite de QR codes, l'autre les lit avec sa cam
 puis **chiffrées** sur l'appareil (Argon2id + XChaCha20-Poly1305) avec un code à usage unique affiché à l'écran : une
 personne qui filmerait les QR codes sans ce code ne peut rien en lire. Rien n'est envoyé à un serveur.
 
-La **caméra** n'est utilisée que pendant le scan d'un transfert, et seulement si tu l'autorises. Aucune image n'est
+La **caméra** n'est utilisée que pendant le scan d'un transfert ou la photo d'un ticket, et seulement si tu l'autorises. Aucune image n'est
 enregistrée ni envoyée ; le micro n'est jamais demandé. Dans un navigateur, l'image de la webcam est analysée dans la
 page même.
 

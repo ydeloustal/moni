@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Platform, StyleSheet, TextInput, View, type TextInputProps } from 'react-native';
-import { fontFamily, radius, space, TOUCH_TARGET, typography, useColors } from '@/theme';
+import { fontFamily, fontFor, radius, space, TOUCH_TARGET, typography, useColors } from '@/theme';
 import { AppText } from './AppText';
 
 export interface TextFieldProps extends Omit<TextInputProps, 'style'> {
@@ -8,6 +8,8 @@ export interface TextFieldProps extends Omit<TextInputProps, 'style'> {
   hint?: string;
   error?: string | null;
   suffix?: string;
+  /** Large centred value (amount being typed). */
+  big?: boolean;
 }
 
 export function TextField({
@@ -15,6 +17,7 @@ export function TextField({
   hint,
   error,
   suffix,
+  big,
   onFocus,
   onBlur,
   ...props
@@ -32,7 +35,8 @@ export function TextField({
           styles.box,
           {
             backgroundColor: c.surface,
-            borderColor: error ? c.bad : focused ? c.focus : c.lineStrong,
+            borderColor: error ? c.bad : focused ? c.focus : c.line,
+            minHeight: big ? 76 : TOUCH_TARGET + 4,
           },
         ]}
       >
@@ -51,10 +55,15 @@ export function TextField({
             onBlur?.(e);
           }}
           {...props}
-          style={[styles.input, typography.body, { color: c.ink, fontFamily }]}
+          style={[
+            styles.input,
+            typography.body,
+            { color: c.ink, fontFamily },
+            big ? styles.big : null,
+          ]}
         />
         {suffix ? (
-          <AppText tone="muted" style={{ paddingRight: space.md }}>
+          <AppText tone="muted" variant={big ? 'title' : 'body'} style={{ paddingRight: space.md }}>
             {suffix}
           </AppText>
         ) : null}
@@ -73,6 +82,13 @@ export function TextField({
 }
 
 const styles = StyleSheet.create({
+  big: {
+    fontSize: 34,
+    lineHeight: 42,
+    fontFamily: fontFor('800'),
+    letterSpacing: -1.2,
+    textAlign: 'center',
+  },
   wrap: { gap: space.xs },
   box: {
     flexDirection: 'row',
@@ -83,7 +99,7 @@ const styles = StyleSheet.create({
   },
   input: {
     flex: 1,
-    // <input> has an intrinsic width on web; without this it overflows the box.
+    // Web inputs have an intrinsic width: without this, a large font overflows the box.
     minWidth: 0,
     alignSelf: 'stretch',
     paddingHorizontal: space.md,

@@ -292,6 +292,20 @@ describe('balance update', () => {
     ]);
   });
 
+  it('keeps the ticks already made (early income, paid since) when the balance is updated again', () => {
+    const base = state(
+      { rules: [rule({ id: 'bourse', kind: 'inc', amount: 30710, day: 10 })] },
+      { balance: 50000, balanceDate: '2026-12-01' },
+    );
+    // Received early and ticked in "Update my balance" on Dec 3
+    const ticked = setBalance(base, 80710, '2026-12-03', { 'bourse|2026-12': true });
+    expect(balanceCandidates(ticked, '2026-12-03')[0]?.defaultIncluded).toBe(true);
+    expect(monthStatus(ticked, '2026-12')[0]?.done).toBe(true);
+    // Ticked as paid since on the Operations screen
+    const paid = setPaid(base, 'bourse|2026-12', true);
+    expect(balanceCandidates(paid, '2026-12-03')[0]?.defaultIncluded).toBe(true);
+  });
+
   it('computes the expected balance from the ticks so that a gap can be reported', () => {
     const s = state(
       {

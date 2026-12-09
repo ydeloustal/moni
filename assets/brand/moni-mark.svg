@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="212 212 600 600" role="img" aria-label="Moni">
-  <!-- Mark only (the coin), transparent background. Full icon with its tile: moni-icon.svg. -->
-  <circle cx="512" cy="512" r="300" fill="#4ade80"/>
-  <path d="M362 610V490a75 75 0 0 1 150 0v120M512 490a75 75 0 0 1 150 0v120" fill="none" stroke="#0f172a" stroke-width="80" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="164 290 696 444" role="img" aria-label="Moni">
+  <!-- Mark only (the two waves), transparent background: put it on a dark surface. Full icon with its tile: moni-icon.svg. -->
+  <path d="M222 417c95-90 195-90 290 0s195 90 290 0" fill="none" stroke="#5b3ff0" stroke-width="96" stroke-linecap="round"/>
+  <path d="M222 607c95-90 195-90 290 0s195 90 290 0" fill="none" stroke="#c4f03c" stroke-width="96" stroke-linecap="round"/>
 </svg>

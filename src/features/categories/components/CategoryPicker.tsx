@@ -2,6 +2,7 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { AppText } from '@/components';
 import type { InteractionState } from '@/components/pressable';
 import type { Category } from '@/types/domain';
+import { CategoryPastille } from './CategoryPastille';
 import { radius, space, TOUCH_TARGET, useColors } from '@/theme';
 
 export function CategoryPicker({
@@ -37,7 +38,7 @@ export function CategoryPicker({
                 },
               ]}
             >
-              <View style={[styles.dot, { backgroundColor: cat.color }]} />
+              <CategoryPastille category={cat} size={28} />
               <AppText variant="label" tone={selected ? 'ink' : 'ink2'}>
                 {cat.name}
               </AppText>
@@ -60,5 +61,4 @@ const styles = StyleSheet.create({
     borderRadius: radius.pill,
     borderWidth: 1.5,
   },
-  dot: { width: 10, height: 10, borderRadius: 5 },
 });

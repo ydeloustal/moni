@@ -1,4 +1,4 @@
-import { useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useMemo, useState } from 'react';
 import { View } from 'react-native';
 import {
@@ -15,9 +15,20 @@ import {
 import { CategoryPicker } from '@/features/categories/components/CategoryPicker';
 import { commit, useBudget } from '@/hooks/useBudget';
 import { useToday } from '@/hooks/useToday';
+import { findDuplicates } from '@/features/scan/domain/draft';
 import { space } from '@/theme';
 import type { Kind } from '@/types/domain';
-import { monthLabel, monthOf, monthToInput, parseMonthInput } from '@/utils/dates';
+import {
+  dayLongLabel,
+  dayToInput,
+  isDay,
+  monthLabel,
+  monthOf,
+  monthToInput,
+  parseDayInput,
+  parseMonthInput,
+} from '@/utils/dates';
+import { formatMoney, parseAmount } from '@/utils/money';
 import {
   addRule,
   addTx,
@@ -48,6 +59,14 @@ export function OperationScreen() {
     source?: Nature;
     kind?: Kind;
     month?: string;
+    /** Pre-filled by the receipt scanner (see ScanScreen). */
+    scan?: string;
+    name?: string;
+    amount?: string;
+    date?: string;
+    categoryId?: string;
+    /** Comma-separated fields the scanner is unsure about. */
+    check?: string;
   }>();
   const state = useBudget();
   const today = useToday();
@@ -61,11 +80,21 @@ export function OperationScreen() {
   const initial = useMemo<OperationFormValues>(() => {
     if (existingRule) return ruleToForm(existingRule, today);
     if (existingTx) return txToForm(existingTx, today);
-    return emptyOperationForm(
+    const empty = emptyOperationForm(
       today,
       params.source === 'tx' ? 'tx' : 'rule',
       params.kind === 'inc' ? 'inc' : 'exp',
     );
+    if (params.scan !== '1') return empty;
+    return {
+      ...empty,
+      name: params.name ?? '',
+      amount: params.amount ?? '',
+      date: isDay(params.date) ? dayToInput(params.date) : empty.date,
+      categoryId: state.categories.some(c => c.id === params.categoryId)
+        ? (params.categoryId ?? null)
+        : empty.categoryId,
+    };
     // The form is initialised once, when the screen opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -136,11 +165,31 @@ export function OperationScreen() {
     close();
   }
 
+  const scanned = params.scan === '1' && !editing;
+  const toCheck = new Set((params.check ?? '').split(',').filter(Boolean));
+  const scanAmount = parseAmount(values.amount);
+  const scanDate = parseDayInput(values.date);
+  const duplicates =
+    scanned && values.nature === 'tx' && !Number.isNaN(scanAmount)
+      ? findDuplicates(scanAmount, scanDate, state.txs)
+      : [];
+
+  const uncertain = [
+    toCheck.has('name') ? 'le nom' : '',
+    toCheck.has('amount') ? 'le montant' : '',
+    toCheck.has('date') ? 'la date' : '',
+  ].filter(Boolean);
+  const scanMessage = uncertain.length
+    ? `Vérifie avant d’enregistrer : ${uncertain.join(', ')} ${uncertain.length > 1 ? 'sont incertains' : 'est incertain'}.`
+    : 'Vérifie les valeurs avant d’enregistrer.';
+
   const title = editing
     ? values.nature === 'rule'
       ? 'Modifier la ligne récurrente'
       : 'Modifier l’opération'
-    : 'Nouvelle opération';
+    : scanned
+      ? 'Vérifier le ticket'
+      : 'Nouvelle opération';
 
   return (
     <ModalScreen
@@ -164,6 +213,28 @@ export function OperationScreen() {
         </>
       }
     >
+      {scanned ? (
+        <Banner tone="info" title="Lu sur ton document">
+          {scanMessage}
+        </Banner>
+      ) : null}
+      {duplicates[0] ? (
+        <Banner tone="warn" title="Déjà saisi ?">
+          {`« ${duplicates[0].name} », ${formatMoney(duplicates[0].amount)} le ${dayLongLabel(duplicates[0].date)}${
+            duplicates.length > 1
+              ? ` (et ${duplicates.length - 1} autre${duplicates.length > 2 ? 's' : ''})`
+              : ''
+          }. Enregistre seulement s’il s’agit d’un autre achat.`}
+        </Banner>
+      ) : null}
+      {!editing && !scanned ? (
+        <Button
+          icon="scan"
+          label="Remplir depuis un ticket ou une facture"
+          onPress={() => router.replace('/scan')}
+          testID="operation-scan"
+        />
+      ) : null}
       {!editing ? (
         <Segmented
           label="Genre"
@@ -194,11 +265,12 @@ export function OperationScreen() {
         maxLength={80}
         placeholder={values.kind === 'inc' ? 'Salaire, aide, prime…' : 'Loyer, courses, téléphone…'}
         error={errors.name}
-        autoFocus={!editing}
+        autoFocus={!editing && !scanned}
         testID="operation-name"
       />
       <TextField
         label="Montant"
+        big
         value={values.amount}
         onChangeText={v => set('amount', v)}
         keyboardType="decimal-pad"

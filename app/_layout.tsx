@@ -1,3 +1,11 @@
+import {
+  SchibstedGrotesk_400Regular,
+  SchibstedGrotesk_500Medium,
+  SchibstedGrotesk_600SemiBold,
+  SchibstedGrotesk_700Bold,
+  SchibstedGrotesk_800ExtraBold,
+  useFonts,
+} from '@expo-google-fonts/schibsted-grotesk';
 import { DarkTheme, DefaultTheme, ThemeProvider as NavigationTheme } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import Stack from 'expo-router/stack';
@@ -13,7 +21,7 @@ import { useStoreSnapshot } from '@/hooks/useBudget';
 import { cleanupExports } from '@/services/files/files';
 import { registerServiceWorker } from '@/services/pwa/registerServiceWorker';
 import { budgetStore } from '@/services/store/instance';
-import { ThemeProvider, useTheme } from '@/theme';
+import { fontFor, ThemeProvider, useTheme } from '@/theme';
 
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 registerServiceWorker();
@@ -28,6 +36,7 @@ const MODALS = [
   'pin',
   'transfer-send',
   'transfer-receive',
+  'scan',
 ] as const;
 const PAGES: Record<string, string> = {
   settings: 'Réglages',
@@ -82,7 +91,7 @@ function AppShell() {
           contentStyle: { backgroundColor: colors.bg },
           headerStyle: { backgroundColor: colors.bg },
           headerTintColor: colors.ink,
-          headerTitleStyle: { fontWeight: '800' },
+          headerTitleStyle: { fontFamily: fontFor('800') },
           headerShadowVisible: false,
           headerBackTitle: 'Retour',
         }}
@@ -117,6 +126,15 @@ function AppShell() {
 }
 
 export default function RootLayout() {
+  // Fonts ship inside the app bundle; on failure the app still opens with the system font.
+  const [fontsLoaded, fontError] = useFonts({
+    SchibstedGrotesk_400Regular,
+    SchibstedGrotesk_500Medium,
+    SchibstedGrotesk_600SemiBold,
+    SchibstedGrotesk_700Bold,
+    SchibstedGrotesk_800ExtraBold,
+  });
+  if (!fontsLoaded && !fontError) return null;
   return (
     <SafeAreaProvider>
       <ThemeProvider>

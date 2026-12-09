@@ -10,6 +10,7 @@ import {
   EmptyState,
   Grid,
   Hero,
+  HeroAmount,
   Legend,
   LineChart,
   ProgressBar,
@@ -57,14 +58,10 @@ export function SavingsScreen() {
         <Row style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
           <AppText tone="heroMuted">{`Épargne totale estimée · ${state.savings.length} compte(s)`}</AppText>
         </Row>
-        <AppText
-          variant="hero"
-          tone="onHero"
-          numeric
-          accessibilityLabel={`Épargne totale estimée : ${formatMoney(total)}`}
-        >
-          {formatMoney(total)}
-        </AppText>
+        <HeroAmount
+          text={formatMoney(total)}
+          label={`Épargne totale estimée : ${formatMoney(total)}`}
+        />
         <Row style={{ flexWrap: 'wrap', marginTop: space.sm }}>
           <Button
             small

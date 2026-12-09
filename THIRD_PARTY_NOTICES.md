@@ -24,6 +24,12 @@ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
 
+## Schibsted Grotesk (SIL Open Font License 1.1)
+
+The app's typeface, bundled through `@expo-google-fonts/schibsted-grotesk` (no download at runtime).
+Copyright 2023 The Schibsted-Grotesk Project Authors (https://github.com/schibsted/schibsted-grotesk). Licensed under the SIL Open Font License, Version 1.1:
+https://openfontlicense.org. The full licence text ships with the package (`LICENSE_FONT`).
+
 ## Other bundled libraries
 
 | Library                       | Use                                       | Licence    |

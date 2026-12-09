@@ -50,12 +50,18 @@ export interface BalanceCandidate {
   name: string;
   amount: Cents;
   sign: 1 | -1;
-  /** Suggested tick: the occurrence is dated on or before the new balance date. */
+  /** Suggested tick: already ticked (in the balance or paid since), else dated on or before the new balance date. */
   defaultIncluded: boolean;
 }
 
 /** Occurrences to offer in "Update my balance": from the month of the old balance to the month of the new date. */
 export function balanceCandidates(state: BudgetState, newDate: Day): BalanceCandidate[] {
+  // Keep what the user already ticked; an untick is kept only while the balance date does not move forward.
+  const ticked = (key: string, date: Day): boolean => {
+    if (state.paid[key] === true || state.marks[key] === true) return true;
+    if (state.marks[key] === false && newDate <= state.settings.balanceDate) return false;
+    return date <= newDate;
+  };
   const out: BalanceCandidate[] = [];
   const oldMonth = monthOf(state.settings.balanceDate);
   const newMonth = monthOf(newDate);
@@ -71,7 +77,7 @@ export function balanceCandidates(state: BudgetState, newDate: Day): BalanceCand
         name: rule.name,
         amount: rule.amount,
         sign: signOf(rule.kind),
-        defaultIncluded: date <= newDate,
+        defaultIncluded: ticked(ruleKey(rule.id, m), date),
       });
     }
     for (const tx of state.txs) {
@@ -83,7 +89,7 @@ export function balanceCandidates(state: BudgetState, newDate: Day): BalanceCand
         name: tx.name,
         amount: tx.amount,
         sign: signOf(tx.kind),
-        defaultIncluded: tx.date <= newDate,
+        defaultIncluded: ticked(txKey(tx.id), tx.date),
       });
     }
   }
