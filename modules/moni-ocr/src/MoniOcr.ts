@@ -1,5 +1,14 @@
 import { requireOptionalNativeModule } from 'expo';
-import { MAX_PDF_PAGES, type OcrProgress, type OcrResult, type OcrSource } from './MoniOcr.types';
+import {
+  MAX_PDF_PAGES,
+  type OcrOptions,
+  type OcrProgress,
+  type OcrResult,
+  type OcrSource,
+} from './MoniOcr.types';
+
+/** A second reading with another layout only exists on the web (Tesseract). */
+export const hasSecondLayout = false;
 
 interface MoniOcrNative {
   recognize(uri: string): Promise<OcrResult>;
@@ -14,7 +23,11 @@ export const isOcrAvailable = native !== null;
 const unavailable = () => Promise.reject(new Error('OCR indisponible dans cette version de l’app'));
 
 /** Reads the text of a local image (file:// or content:// URI), entirely on the device. */
-export function recognizeImage(source: OcrSource, _onProgress?: OcrProgress): Promise<OcrResult> {
+export function recognizeImage(
+  source: OcrSource,
+  _onProgress?: OcrProgress,
+  _options?: OcrOptions,
+): Promise<OcrResult> {
   return native ? native.recognize(source.uri) : unavailable();
 }
 

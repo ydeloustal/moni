@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react-native';
+import { fireEvent, screen } from '@testing-library/react-native';
 import { act } from 'react';
 import { addTx } from '@/features/budget/domain/actions';
 import { budgetStore } from '@/services/store/instance';
@@ -67,6 +67,38 @@ describe('OperationScreen pre-filled by a scan', () => {
     expect(screen.getByText(/la date est incertain/)).toBeOnTheScreen();
     expect(screen.getByText('Déjà saisi ?')).toBeOnTheScreen();
     expect(screen.queryByTestId('operation-scan')).toBeNull();
+  });
+
+  it('asks to pick the amount when the receipt is ambiguous, and shows where it was read', async () => {
+    Object.assign(params, {
+      source: 'tx',
+      kind: 'exp',
+      scan: '1',
+      name: 'Lidl',
+      amount: '',
+      date: '2026-11-24',
+      check: 'amount',
+      hints: JSON.stringify({
+        amounts: [
+          { value: 3240, label: 'Total', source: 'TOTAL 32,40' },
+          { value: 2340, label: 'Total', source: 'TOTAL 23,40' },
+        ],
+        dates: [{ value: '2026-11-24', label: 'Date du ticket', source: '24/11/2026 10:02' }],
+        amountSure: false,
+        dateSure: true,
+      }),
+    });
+    await renderWithProviders(<OperationScreen />);
+    expect(screen.getByTestId('operation-amount').props.value).toBe('');
+    expect(screen.getByText(/Plusieurs montants sont possibles/)).toBeOnTheScreen();
+    expect(screen.getByText('Montants trouvés sur le ticket')).toBeOnTheScreen();
+    await fireEvent.press(screen.getByTestId('scan-amounts-1'));
+    expect(screen.getByTestId('operation-amount').props.value).toBe('23,40');
+    expect(screen.getByText('Total, lu sur « TOTAL 23,40 »')).toBeOnTheScreen();
+    // A single sure date is not offered as a choice, only its source is shown.
+    expect(screen.queryByText('Dates trouvées sur le ticket')).toBeNull();
+    expect(screen.getByText('Date du ticket, lu sur « 24/11/2026 10:02 »')).toBeOnTheScreen();
+    expect(screen.getByTestId('operation-rescan')).toBeOnTheScreen();
   });
 
   it('offers the scanner on a blank new operation', async () => {

@@ -1,6 +1,16 @@
+import { auto, single } from './fixtures/crumpledCarrefour';
 import { DEFAULT_CATEGORIES } from '@/features/categories/domain/defaults';
 import { tx } from '@/test/fixtures';
-import { buildDraft, findDuplicates, guessMerchant, merchantKey, suggestCategory } from '../draft';
+import {
+  buildDraft,
+  decodeHints,
+  encodeHints,
+  findDuplicates,
+  guessMerchant,
+  merchantKey,
+  scanHints,
+  suggestCategory,
+} from '../draft';
 import { guessDate, type TextLine } from '../receipt';
 
 const stacked = (...texts: string[]): TextLine[] =>
@@ -133,5 +143,85 @@ describe('buildDraft', () => {
   it('returns empty guesses when nothing could be read', () => {
     const draft = buildDraft([], { txs: [], categories: DEFAULT_CATEGORIES, today: '2026-11-25' });
     expect(draft).toMatchObject({ merchant: null, amount: null, date: null, categoryId: null });
+  });
+});
+
+describe('scan hints', () => {
+  const context = { txs: [], categories: [], today: '2026-11-25' as const };
+  const lines = (...texts: string[]) =>
+    texts.map((text, i) => ({
+      text,
+      box: [0, i * 40, 600, 30] as [number, number, number, number],
+    }));
+
+  it('pre-fills a clear total and date', () => {
+    const hints = scanHints(
+      buildDraft(lines('TOTAL TTC 23,40', 'CB 23,40', 'LE 21/11/2026'), context),
+    );
+    expect(hints.amountSure).toBe(true);
+    expect(hints.dateSure).toBe(true);
+    expect(hints.amounts[0]).toEqual({
+      value: 2340,
+      label: 'Total à payer',
+      source: 'TOTAL TTC 23,40',
+    });
+  });
+
+  it('asks to choose when two totals compete or only a guess exists', () => {
+    expect(scanHints(buildDraft(lines('TOTAL 23,40', 'TOTAL 32,40'), context)).amountSure).toBe(
+      false,
+    );
+    const guess = scanHints(buildDraft(lines('ARTICLE 3,00', 'ARTICLE 5,00'), context));
+    expect(guess.amountSure).toBe(false);
+    expect(guess.amounts.map(a => a.value)).toEqual([500, 300]);
+  });
+
+  it('round-trips through a route parameter and drops malformed values', () => {
+    const hints = scanHints(buildDraft(lines('TOTAL 23,40', 'LE 21/11/2026'), context));
+    expect(decodeHints(encodeHints(hints))).toEqual(hints);
+    expect(decodeHints('not json')).toBeNull();
+    expect(
+      decodeHints(
+        JSON.stringify({
+          amounts: [
+            { value: -1, label: 'x', source: '' },
+            { value: 100, label: 'ok', source: '' },
+          ],
+          dates: [{ value: '2026-13-40', label: 'x', source: '' }],
+          amountSure: 'yes',
+        }),
+      ),
+    ).toEqual({
+      amounts: [{ value: 100, label: 'ok', source: '' }],
+      dates: [],
+      amountSure: false,
+      dateSure: false,
+    });
+  });
+});
+
+describe('store name on a hard photo', () => {
+  const at = (text: string, confidence?: number) => ({
+    text,
+    confidence,
+    box: [0, 0, 300, 30] as [number, number, number, number],
+  });
+
+  it('gives no name rather than OCR noise', () => {
+    expect(guessMerchant(single)).toBeNull();
+    expect(guessMerchant(auto)).toBeNull();
+    expect(guessMerchant([at('El : Eee')])).toBeNull();
+    expect(guessMerchant([at('suc ie8   Drges', 0)])).toBeNull();
+    expect(guessMerchant([at('DU LUNDI AU SAMEDI DE 8H00 A 21H00')])).toBeNull();
+  });
+
+  it('recognises a brand with a letter or two misread', () => {
+    expect(guessMerchant([at('CARREF0UR MARKET')])?.value).toBe('Carrefour');
+    expect(guessMerchant([at('Carrefur market')])?.value).toBe('Carrefour');
+    expect(guessMerchant([at('INTERMARCHF CONTACT')])?.value).toBe('Intermarché');
+  });
+
+  it('still takes a clean first line as the name', () => {
+    expect(guessMerchant([at('Le Fournil du Centre', 0.9)])?.value).toBe('Le Fournil Du Centre');
   });
 });

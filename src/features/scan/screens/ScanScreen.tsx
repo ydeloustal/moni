@@ -15,18 +15,54 @@ import { useToday } from '@/hooks/useToday';
 import { space } from '@/theme';
 import { centsToInput } from '@/utils/money';
 import {
+  hasSecondLayout,
   isOcrAvailable,
   recognizeImage,
   recognizePdf,
   type OcrResult,
   type OcrSource,
 } from '../../../../modules/moni-ocr';
-import { buildDraft } from '../domain/draft';
+import { buildDraft, encodeHints, scanHints, type ScanDraft } from '../domain/draft';
 
 type Status =
   | { kind: 'idle' }
-  | { kind: 'reading'; step: 'loading' | 'reading'; progress: number }
-  | { kind: 'error'; message: string };
+  | { kind: 'reading'; step: 'loading' | 'reading'; progress: number; second: boolean }
+  | { kind: 'error'; title: string; message: string }
+  /** Text was read but no amount: retry, or go on and type it. */
+  | { kind: 'weak'; draft: ScanDraft };
+
+/** On Android the picker can crop and rotate freely (on iOS its crop is a fixed square). */
+const canCrop = Platform.OS === 'android';
+
+const TIPS =
+  'Pose le ticket à plat, bien éclairé et sans ombre, cadre-le en entier et tiens le téléphone parallèle au ticket.';
+
+/** A message the user can act on, whatever the engine said. */
+function readError(e: unknown, pdf: boolean): { title: string; message: string } {
+  const code = (e as { code?: unknown } | null)?.code;
+  const text = e instanceof Error ? e.message : '';
+  if (code === 'E_PDF' || (pdf && !code)) {
+    return {
+      title: 'PDF illisible',
+      message:
+        'Ce PDF n’a pas pu être ouvert (protégé par un mot de passe ou abîmé ?). Essaie une capture d’écran de la facture.',
+    };
+  }
+  if (code === 'E_IMAGE' || /illisible|decode|image/i.test(text)) {
+    return {
+      title: 'Image illisible',
+      message: 'Ce fichier n’a pas pu être ouvert. Essaie une photo au format JPEG ou PNG.',
+    };
+  }
+  if (Platform.OS === 'web' && /worker|wasm|load|fetch|network/i.test(text)) {
+    return {
+      title: 'Lecture indisponible',
+      message:
+        'Le moteur de lecture n’a pas pu démarrer. Recharge la page puis réessaie ; s’il manque, ouvre une fois Moni avec une connexion pour qu’il soit mis en cache.',
+    };
+  }
+  return { title: 'Lecture impossible', message: `La lecture a échoué. ${TIPS}` };
+}
 
 interface Picked extends OcrSource {
   pdf: boolean;
@@ -51,41 +87,53 @@ export function ScanScreen() {
   const close = () => closeModal('/operations');
 
   async function read(picked: Picked) {
-    setStatus({ kind: 'reading', step: 'reading', progress: 0 });
-    let result: OcrResult;
+    setStatus({ kind: 'reading', step: 'reading', progress: 0, second: false });
+    const context = { txs: state.txs, categories: state.categories, today };
+    let draft: ScanDraft;
     try {
-      const onProgress = (step: 'loading' | 'reading', progress: number) =>
-        setStatus({ kind: 'reading', step, progress });
-      result = await (picked.pdf
-        ? recognizePdf(picked, onProgress)
-        : recognizeImage(picked, onProgress));
+      const onProgress = (second: boolean) => (step: 'loading' | 'reading', progress: number) =>
+        setStatus({ kind: 'reading', step, progress, second });
+      const result: OcrResult = await (picked.pdf
+        ? recognizePdf(picked, onProgress(false))
+        : recognizeImage(picked, onProgress(false)));
+      draft = buildDraft(result.lines, context);
+      // Web: a hard photo (crumpled, shadowed) reads differently with another layout. When the
+      // first reading leaves something unsure, a second one is merged in: the same total read
+      // twice, or next to its card payment, becomes certain.
+      const hints = scanHints(draft);
+      if (
+        hasSecondLayout &&
+        !picked.pdf &&
+        result.lines.length &&
+        (!hints.amountSure || !hints.dateSure || !draft.merchant)
+      ) {
+        const second = await recognizeImage(picked, onProgress(true), {
+          layout: 'auto',
+          quarterTurns: result.quarterTurns,
+        });
+        draft = buildDraft([...result.lines, ...second.lines], context);
+      }
     } catch (e) {
-      setStatus({
-        kind: 'error',
-        message:
-          e instanceof Error && e.message
-            ? `Lecture impossible : ${e.message}`
-            : 'Lecture impossible. Essaie avec une autre image.',
-      });
+      setStatus({ kind: 'error', ...readError(e, picked.pdf) });
       return;
     } finally {
       discard(picked);
     }
 
-    const draft = buildDraft(result.lines, {
-      txs: state.txs,
-      categories: state.categories,
-      today,
-    });
-    if (!draft.amount && !draft.merchant && !draft.date) {
-      setStatus({
-        kind: 'error',
-        message:
-          'Aucun texte lisible. Prends la photo bien à plat, avec de la lumière, le ticket entier dans le cadre.',
-      });
+    if (!draft.text.length) {
+      setStatus({ kind: 'error', title: 'Aucun texte trouvé', message: TIPS });
       return;
     }
+    if (!draft.amount) {
+      setStatus({ kind: 'weak', draft });
+      return;
+    }
+    openForm(draft);
+  }
+
+  function openForm(draft: ScanDraft) {
     setStatus({ kind: 'idle' });
+    const hints = scanHints(draft);
     router.replace({
       pathname: '/operation',
       params: {
@@ -93,14 +141,16 @@ export function ScanScreen() {
         kind: 'exp',
         scan: '1',
         name: draft.merchant?.value ?? '',
-        amount: draft.amount ? centsToInput(draft.amount.value) : '',
-        date: draft.date?.value ?? '',
+        // An uncertain amount is not pre-filled: the user picks it among those found.
+        amount: hints.amountSure && draft.amount ? centsToInput(draft.amount.value) : '',
+        date: hints.dateSure ? (draft.date?.value ?? '') : '',
         categoryId: draft.categoryId ?? '',
+        hints: encodeHints(hints),
         // Fields to double-check: not found, or found with low confidence.
         check: [
           !draft.merchant || draft.merchant.confidence !== 'high' ? 'name' : '',
-          !draft.amount || draft.amount.confidence === 'low' ? 'amount' : '',
-          !draft.date || draft.date.confidence === 'low' ? 'date' : '',
+          !hints.amountSure ? 'amount' : '',
+          !hints.dateSure ? 'date' : '',
         ]
           .filter(Boolean)
           .join(','),
@@ -108,27 +158,33 @@ export function ScanScreen() {
     });
   }
 
-  async function takePhoto() {
+  async function takePhoto(crop = false) {
     if (Platform.OS !== 'web') {
       const permission = await ImagePicker.requestCameraPermissionsAsync();
       if (!permission.granted) {
         setStatus({
           kind: 'error',
+          title: 'Appareil photo inaccessible',
           message:
             'Moni n’a pas accès à l’appareil photo. Autorise-le dans les réglages du téléphone, ou importe une image.',
         });
         return;
       }
     }
-    const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.9 });
+    const result = await ImagePicker.launchCameraAsync({
+      mediaTypes: ['images'],
+      quality: 1,
+      allowsEditing: crop && canCrop,
+    });
     const asset = result.canceled ? undefined : result.assets[0];
     if (asset) await read({ uri: asset.uri, file: asset.file, pdf: false });
   }
 
-  async function pickImage() {
+  async function pickImage(crop = false) {
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
-      quality: 0.9,
+      quality: 1,
+      allowsEditing: crop && canCrop,
     });
     const asset = result.canceled ? undefined : result.assets[0];
     if (asset) await read({ uri: asset.uri, file: asset.file, pdf: false });
@@ -148,9 +204,7 @@ export function ScanScreen() {
 
   const run = (action: () => Promise<void>) => () => {
     setStatus({ kind: 'idle' });
-    action().catch(e =>
-      setStatus({ kind: 'error', message: e instanceof Error ? e.message : String(e) }),
-    );
+    action().catch(e => setStatus({ kind: 'error', ...readError(e, false) }));
   };
 
   return (
@@ -166,14 +220,14 @@ export function ScanScreen() {
             kind="primary"
             icon="camera"
             label="Prendre une photo"
-            onPress={run(takePhoto)}
+            onPress={run(() => takePhoto())}
             disabled={busy}
             testID="scan-camera"
           />
           <Button
             icon="upload"
             label="Choisir une image"
-            onPress={run(pickImage)}
+            onPress={run(() => pickImage())}
             disabled={busy}
             testID="scan-image"
           />
@@ -197,17 +251,51 @@ export function ScanScreen() {
           <AppText>
             {status.step === 'loading'
               ? 'Préparation de la lecture (la première fois seulement)…'
-              : 'Lecture en cours…'}
+              : status.second
+                ? 'Seconde lecture pour vérifier…'
+                : 'Lecture en cours…'}
           </AppText>
           {Platform.OS === 'web' ? (
             <ProgressBar value={status.progress * 100} label="Avancement de la lecture" />
           ) : null}
         </View>
       ) : null}
-      {status.kind === 'error' ? (
-        <Banner tone="bad" title="Pas de chance">
-          {status.message}
-        </Banner>
+      {status.kind === 'error' || status.kind === 'weak' ? (
+        <View style={{ gap: space.md }}>
+          {status.kind === 'error' ? (
+            <Banner tone="bad" title={status.title}>
+              {status.message}
+            </Banner>
+          ) : (
+            <Banner tone="warn" title="Aucun montant trouvé">
+              {`Le texte a été lu, mais pas le total. ${TIPS}`}
+            </Banner>
+          )}
+          {isOcrAvailable && canCrop ? (
+            <Button
+              icon="camera"
+              label="Reprendre et recadrer la photo"
+              onPress={run(() => takePhoto(true))}
+              testID="scan-retry-crop"
+            />
+          ) : null}
+          {isOcrAvailable && canCrop ? (
+            <Button
+              icon="upload"
+              label="Recadrer une image"
+              onPress={run(() => pickImage(true))}
+              testID="scan-image-crop"
+            />
+          ) : null}
+          {status.kind === 'weak' ? (
+            <Button
+              kind="ghost"
+              label="Continuer et saisir le montant"
+              onPress={() => openForm(status.draft)}
+              testID="scan-continue"
+            />
+          ) : null}
+        </View>
       ) : null}
 
       <AppText variant="caption" tone="muted">
