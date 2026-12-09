@@ -1,3 +1,4 @@
+import { auto, single } from './fixtures/crumpledCarrefour';
 import { DEFAULT_CATEGORIES } from '@/features/categories/domain/defaults';
 import { tx } from '@/test/fixtures';
 import {
@@ -196,5 +197,31 @@ describe('scan hints', () => {
       amountSure: false,
       dateSure: false,
     });
+  });
+});
+
+describe('store name on a hard photo', () => {
+  const at = (text: string, confidence?: number) => ({
+    text,
+    confidence,
+    box: [0, 0, 300, 30] as [number, number, number, number],
+  });
+
+  it('gives no name rather than OCR noise', () => {
+    expect(guessMerchant(single)).toBeNull();
+    expect(guessMerchant(auto)).toBeNull();
+    expect(guessMerchant([at('El : Eee')])).toBeNull();
+    expect(guessMerchant([at('suc ie8   Drges', 0)])).toBeNull();
+    expect(guessMerchant([at('DU LUNDI AU SAMEDI DE 8H00 A 21H00')])).toBeNull();
+  });
+
+  it('recognises a brand with a letter or two misread', () => {
+    expect(guessMerchant([at('CARREF0UR MARKET')])?.value).toBe('Carrefour');
+    expect(guessMerchant([at('Carrefur market')])?.value).toBe('Carrefour');
+    expect(guessMerchant([at('INTERMARCHF CONTACT')])?.value).toBe('Intermarché');
+  });
+
+  it('still takes a clean first line as the name', () => {
+    expect(guessMerchant([at('Le Fournil du Centre', 0.9)])?.value).toBe('Le Fournil Du Centre');
   });
 });

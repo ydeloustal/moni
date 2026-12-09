@@ -15,6 +15,7 @@ import { useToday } from '@/hooks/useToday';
 import { space } from '@/theme';
 import { centsToInput } from '@/utils/money';
 import {
+  hasSecondLayout,
   isOcrAvailable,
   recognizeImage,
   recognizePdf,
@@ -25,7 +26,7 @@ import { buildDraft, encodeHints, scanHints, type ScanDraft } from '../domain/dr
 
 type Status =
   | { kind: 'idle' }
-  | { kind: 'reading'; step: 'loading' | 'reading'; progress: number }
+  | { kind: 'reading'; step: 'loading' | 'reading'; progress: number; second: boolean }
   | { kind: 'error'; title: string; message: string }
   /** Text was read but no amount: retry, or go on and type it. */
   | { kind: 'weak'; draft: ScanDraft };
@@ -86,14 +87,32 @@ export function ScanScreen() {
   const close = () => closeModal('/operations');
 
   async function read(picked: Picked) {
-    setStatus({ kind: 'reading', step: 'reading', progress: 0 });
-    let result: OcrResult;
+    setStatus({ kind: 'reading', step: 'reading', progress: 0, second: false });
+    const context = { txs: state.txs, categories: state.categories, today };
+    let draft: ScanDraft;
     try {
-      const onProgress = (step: 'loading' | 'reading', progress: number) =>
-        setStatus({ kind: 'reading', step, progress });
-      result = await (picked.pdf
-        ? recognizePdf(picked, onProgress)
-        : recognizeImage(picked, onProgress));
+      const onProgress = (second: boolean) => (step: 'loading' | 'reading', progress: number) =>
+        setStatus({ kind: 'reading', step, progress, second });
+      const result: OcrResult = await (picked.pdf
+        ? recognizePdf(picked, onProgress(false))
+        : recognizeImage(picked, onProgress(false)));
+      draft = buildDraft(result.lines, context);
+      // Web: a hard photo (crumpled, shadowed) reads differently with another layout. When the
+      // first reading leaves something unsure, a second one is merged in: the same total read
+      // twice, or next to its card payment, becomes certain.
+      const hints = scanHints(draft);
+      if (
+        hasSecondLayout &&
+        !picked.pdf &&
+        result.lines.length &&
+        (!hints.amountSure || !hints.dateSure || !draft.merchant)
+      ) {
+        const second = await recognizeImage(picked, onProgress(true), {
+          layout: 'auto',
+          quarterTurns: result.quarterTurns,
+        });
+        draft = buildDraft([...result.lines, ...second.lines], context);
+      }
     } catch (e) {
       setStatus({ kind: 'error', ...readError(e, picked.pdf) });
       return;
@@ -101,11 +120,6 @@ export function ScanScreen() {
       discard(picked);
     }
 
-    const draft = buildDraft(result.lines, {
-      txs: state.txs,
-      categories: state.categories,
-      today,
-    });
     if (!draft.text.length) {
       setStatus({ kind: 'error', title: 'Aucun texte trouvé', message: TIPS });
       return;
@@ -237,7 +251,9 @@ export function ScanScreen() {
           <AppText>
             {status.step === 'loading'
               ? 'Préparation de la lecture (la première fois seulement)…'
-              : 'Lecture en cours…'}
+              : status.second
+                ? 'Seconde lecture pour vérifier…'
+                : 'Lecture en cours…'}
           </AppText>
           {Platform.OS === 'web' ? (
             <ProgressBar value={status.progress * 100} label="Avancement de la lecture" />
