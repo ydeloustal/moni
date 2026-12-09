@@ -2,6 +2,8 @@ import { router } from 'expo-router';
 import { View } from 'react-native';
 import { AppText, Card, Divider, EmptyState, ListRow, Row, Screen, Stat } from '@/components';
 import { frequencyLabel } from '@/features/budget/forms/operationForm';
+import { CategoryPastille } from '@/features/categories/components/CategoryPastille';
+import { categoryOf } from '@/features/categories/domain/defaults';
 import { useBudget } from '@/hooks/useBudget';
 import { useToday } from '@/hooks/useToday';
 import { space } from '@/theme';
@@ -42,6 +44,9 @@ export function SubscriptionsScreen() {
               <View key={s.rule.id}>
                 {i > 0 ? <Divider /> : null}
                 <ListRow
+                  left={
+                    <CategoryPastille category={categoryOf(state.categories, s.rule.categoryId)} />
+                  }
                   title={s.rule.name}
                   subtitle={`${formatMoney(s.rule.amount)} · ${frequencyLabel(s.rule.every).toLowerCase()} · ${formatMoneyRounded(s.yearly)} par an`}
                   right={

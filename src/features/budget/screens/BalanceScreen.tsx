@@ -84,6 +84,7 @@ export function BalanceScreen() {
       <AppText tone="ink2">Ouvre l’appli de ta banque et recopie le solde affiché.</AppText>
       <TextField
         label="Solde sur mon compte"
+        big
         value={amount}
         onChangeText={v => {
           setAmount(v);

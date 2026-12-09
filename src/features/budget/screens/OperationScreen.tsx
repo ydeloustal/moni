@@ -270,6 +270,7 @@ export function OperationScreen() {
       />
       <TextField
         label="Montant"
+        big
         value={values.amount}
         onChangeText={v => set('amount', v)}
         keyboardType="decimal-pad"
