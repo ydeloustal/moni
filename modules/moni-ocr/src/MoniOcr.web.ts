@@ -6,7 +6,7 @@
  * caches them on first use, so scanning then works offline. The page itself still fetches nothing:
  * the files are loaded by the OCR and PDF workers (their own scripts, same origin).
  */
-import { createWorker, type Worker } from 'tesseract.js';
+import { createWorker, PSM, type Worker } from 'tesseract.js';
 import {
   MAX_PDF_PAGES,
   type OcrLine,
@@ -14,10 +14,16 @@ import {
   type OcrResult,
   type OcrSource,
 } from './MoniOcr.types';
+import { cleanForOcr, readingQuality } from './preprocess';
 
 const BASE = '/ocr/';
-/** Longest side given to Tesseract: enough for a receipt, keeps phones fast. */
-const MAX_SIDE = 2000;
+/** Longest side given to Tesseract: small receipt print stays legible, phones stay fast enough. */
+const MAX_SIDE = 2400;
+/** Small images (screenshots, thumbnails) are enlarged up to this: Tesseract needs tall glyphs. */
+const MIN_SIDE = 1600;
+/** Below this reading quality, the photo is probably sideways: other orientations are tried. */
+const POOR_QUALITY = 0.6;
+const GOOD_QUALITY = 0.75;
 
 export const isOcrAvailable =
   typeof window !== 'undefined' &&
@@ -53,19 +59,31 @@ async function sourceBlob(source: OcrSource): Promise<Blob> {
   throw new Error('Fichier illisible');
 }
 
-/** Draws the image on a canvas, scaled down so that its longest side is at most MAX_SIDE. */
-async function toCanvas(blob: Blob): Promise<HTMLCanvasElement> {
-  const bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
-  const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+/**
+ * Draws the image on a canvas turned by `quarterTurns` × 90° clockwise, scaled so that its longest
+ * side is between MIN_SIDE (at most ×2) and MAX_SIDE, then cleans it for OCR (see preprocess.ts).
+ */
+function toCanvas(bitmap: ImageBitmap, quarterTurns: number): HTMLCanvasElement {
+  const longest = Math.max(bitmap.width, bitmap.height);
+  const scale = Math.min(MAX_SIDE / longest, Math.max(1, Math.min(2, MIN_SIDE / longest)));
+  const w = Math.round(bitmap.width * scale);
+  const h = Math.round(bitmap.height * scale);
+  const sideways = quarterTurns % 2 === 1;
   const canvas = document.createElement('canvas');
-  canvas.width = Math.round(bitmap.width * scale);
-  canvas.height = Math.round(bitmap.height * scale);
-  const ctx = canvas.getContext('2d');
+  canvas.width = sideways ? h : w;
+  canvas.height = sideways ? w : h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) throw new Error('Canvas indisponible');
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  bitmap.close();
+  ctx.imageSmoothingQuality = 'high';
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate((quarterTurns * Math.PI) / 2);
+  ctx.drawImage(bitmap, -w / 2, -h / 2, w, h);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  cleanForOcr(pixels.data, canvas.width, canvas.height);
+  ctx.putImageData(pixels, 0, 0);
   return canvas;
 }
 
@@ -75,8 +93,20 @@ interface TesseractLine {
   bbox: { x0: number; y0: number; x1: number; y1: number };
 }
 
-async function readCanvas(canvas: HTMLCanvasElement, offsetY: number): Promise<OcrLine[]> {
+/**
+ * `columns`: one column of text (receipts), so that a label and its amount stay on one line;
+ * otherwise automatic layout (invoices, multi-column PDF pages).
+ */
+async function readCanvas(
+  canvas: HTMLCanvasElement,
+  offsetY: number,
+  columns: 'single' | 'auto',
+): Promise<OcrLine[]> {
   const worker = await getWorker();
+  await worker.setParameters({
+    tessedit_pageseg_mode: columns === 'single' ? PSM.SINGLE_COLUMN : PSM.AUTO,
+    preserve_interword_spaces: '1',
+  });
   const { data } = await worker.recognize(canvas, {}, { blocks: true, text: false });
   const lines: TesseractLine[] = (data.blocks ?? []).flatMap(block =>
     block.paragraphs.flatMap(paragraph => paragraph.lines),
@@ -100,17 +130,29 @@ export async function recognizeImage(
   onProgress?: OcrProgress,
 ): Promise<OcrResult> {
   progressListener = onProgress;
+  let bitmap: ImageBitmap | undefined;
   try {
-    const canvas = await toCanvas(await sourceBlob(source));
+    bitmap = await createImageBitmap(await sourceBlob(source), { imageOrientation: 'from-image' });
     const started = performance.now();
-    const lines = await readCanvas(canvas, 0);
+    let best: { lines: OcrLine[]; width: number; height: number; quality: number } | undefined;
+    // Upright first; a photo taken sideways (no EXIF rotation) reads poorly: try the other turns.
+    for (const turns of [0, 1, 3, 2]) {
+      const canvas = toCanvas(bitmap, turns);
+      const lines = await readCanvas(canvas, 0, 'single');
+      const quality = readingQuality(lines);
+      if (!best || quality > best.quality) {
+        best = { lines, width: canvas.width, height: canvas.height, quality };
+      }
+      if (best.quality >= (turns === 0 ? POOR_QUALITY : GOOD_QUALITY)) break;
+    }
     return {
-      lines,
-      width: canvas.width,
-      height: canvas.height,
+      lines: best!.lines,
+      width: best!.width,
+      height: best!.height,
       engineMs: performance.now() - started,
     };
   } finally {
+    bitmap?.close();
     progressListener = undefined;
   }
 }
@@ -198,7 +240,7 @@ export async function recognizePdf(
         canvas.height = Math.round(viewport.height);
         await page.render({ canvas, viewport, background: '#ffffff' }).promise;
         page.cleanup();
-        lines.push(...(await readCanvas(canvas, height)));
+        lines.push(...(await readCanvas(canvas, height, 'auto')));
         width = Math.max(width, canvas.width);
         height += canvas.height;
       }

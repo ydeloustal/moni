@@ -52,8 +52,8 @@ export function ModalScreen({
     <KeyboardAvoidingView
       style={
         dialogModals
-          ? [styles.dialog, { backgroundColor: c.surface, borderColor: c.line }]
-          : { flex: 1, backgroundColor: c.surface }
+          ? [styles.dialog, { backgroundColor: c.bg, borderColor: c.line }]
+          : { flex: 1, backgroundColor: c.bg }
       }
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       accessibilityViewIsModal
@@ -67,7 +67,7 @@ export function ModalScreen({
           {
             paddingTop: Platform.OS === 'android' ? insets.top + space.md : space.md,
             paddingHorizontal: gutter,
-            backgroundColor: c.surface,
+            backgroundColor: c.bg,
           },
         ]}
       >
@@ -106,7 +106,7 @@ export function ModalScreen({
               paddingBottom: insets.bottom + space.md,
               paddingHorizontal: gutter,
               borderTopColor: c.line,
-              backgroundColor: c.surface,
+              backgroundColor: c.bg,
             },
           ]}
         >

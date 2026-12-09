@@ -2,6 +2,7 @@ import { router } from 'expo-router';
 import { View } from 'react-native';
 import { AppText, Button, Card, Divider, ListRow, Screen } from '@/components';
 import { useBudget } from '@/hooks/useBudget';
+import { CategoryPastille } from '../components/CategoryPastille';
 import { categoryUsage } from '../domain/actions';
 
 export function CategoriesScreen() {
@@ -21,11 +22,7 @@ export function CategoriesScreen() {
             <ListRow
               title={c.name}
               subtitle={`${c.need ? 'Besoin' : 'Envie'} · ${categoryUsage(state, c.id)} ligne(s) ou opération(s)`}
-              left={
-                <View
-                  style={{ width: 14, height: 14, borderRadius: 7, backgroundColor: c.color }}
-                />
-              }
+              left={<CategoryPastille category={c} />}
               onPress={() => router.push({ pathname: '/category', params: { id: c.id } })}
             />
           </View>

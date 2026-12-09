@@ -32,13 +32,13 @@ export function Checkbox({
         style={[
           styles.box,
           {
-            backgroundColor: checked ? c.good : c.surface,
-            borderColor: checked ? c.good : c.lineStrong,
+            backgroundColor: checked ? c.primary : c.surface,
+            borderColor: checked ? c.primary : c.lineStrong,
             opacity: disabled ? 0.5 : 1,
           },
         ]}
       >
-        {checked ? <Icon name="check" size={16} color={c.surface} strokeWidth={2.6} /> : null}
+        {checked ? <Icon name="check" size={16} color={c.onPrimary} strokeWidth={2.6} /> : null}
       </View>
     </Pressable>
   );

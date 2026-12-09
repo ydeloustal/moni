@@ -4,9 +4,9 @@
  * entered with a category gets that category again), so nothing new is stored.
  */
 import type { Category, Tx } from '@/types/domain';
-import { daysBetween, type Day } from '@/utils/dates';
+import { daysBetween, isDay, type Day } from '@/utils/dates';
 import type { Cents } from '@/utils/money';
-import { guessDate, guessTotal, normalize, type Guess, type TextLine } from './receipt';
+import { normalize, readDate, readTotal, type Guess, type Reading, type TextLine } from './receipt';
 
 /** Known French stores and services → default category id (used only if that category exists). */
 const BRANDS: { pattern: RegExp; name: string; categoryId: string }[] = [
@@ -145,6 +145,10 @@ export interface ScanDraft {
   merchant: Guess<string> | null;
   amount: Guess<Cents> | null;
   date: Guess<Day> | null;
+  /** Amount paid with its alternatives (`amount` is `amounts.best`). */
+  amounts: Reading<Cents>;
+  /** Purchase date with its alternatives (`date` is `dates.best`). */
+  dates: Reading<Day>;
   categoryId: string | null;
   duplicates: Tx[];
   /** The raw text, for the "what was read" section. */
@@ -157,14 +161,95 @@ export function buildDraft(
   context: { txs: readonly Tx[]; categories: readonly Category[]; today: Day },
 ): ScanDraft {
   const merchant = guessMerchant(lines);
-  const amount = guessTotal(lines);
-  const date = guessDate(lines, context.today);
+  const amounts = readTotal(lines);
+  const dates = readDate(lines, context.today);
+  const amount = amounts.best;
+  const date = dates.best;
   return {
     merchant,
     amount,
     date,
+    amounts,
+    dates,
     categoryId: merchant ? suggestCategory(merchant.value, context.txs, context.categories) : null,
     duplicates: amount ? findDuplicates(amount.value, date?.value ?? null, context.txs) : [],
     text: lines.map(l => l.text),
+  };
+}
+
+// --- Hand-over to the operation form ---------------------------------------------------------------
+
+/** A value found on the receipt, as shown to the user to pick from. */
+export interface Found<T> {
+  value: T;
+  /** What it was read as: "Total à payer", "Paiement", "Date du ticket"… */
+  label: string;
+  /** The receipt line it comes from, as read (shortened). */
+  source: string;
+}
+
+/** What the form needs to let the user check and correct the scan. */
+export interface ScanHints {
+  amounts: Found<Cents>[];
+  dates: Found<Day>[];
+  /** Pre-fill the amount: one clear answer. Otherwise the user picks one of `amounts`. */
+  amountSure: boolean;
+  /** Pre-fill the date: one clear answer. Otherwise the form keeps today and offers `dates`. */
+  dateSure: boolean;
+}
+
+const sure = <T>(r: Reading<T>) => !!r.best && !r.ambiguous && r.best.confidence !== 'low';
+const source = (text: string | undefined) => {
+  const t = (text ?? '').replace(/\s+/g, ' ').trim();
+  return t.length > 60 ? `${t.slice(0, 59)}…` : t;
+};
+
+export function scanHints(draft: ScanDraft): ScanHints {
+  return {
+    amounts: draft.amounts.candidates.map(c => ({
+      value: c.value,
+      label: c.label,
+      source: source(draft.text[c.line]),
+    })),
+    dates: draft.dates.candidates.map(c => ({
+      value: c.value,
+      label: c.label,
+      source: source(draft.text[c.line]),
+    })),
+    amountSure: sure(draft.amounts),
+    dateSure: sure(draft.dates),
+  };
+}
+
+/** Compact JSON for a route parameter. */
+export function encodeHints(hints: ScanHints): string {
+  return JSON.stringify(hints);
+}
+
+const isFound = (f: unknown): f is { value: unknown; label: string; source: string } =>
+  !!f &&
+  typeof f === 'object' &&
+  typeof (f as Found<unknown>).label === 'string' &&
+  typeof (f as Found<unknown>).source === 'string';
+
+/** Reads hints back from a route parameter; anything malformed is dropped. */
+export function decodeHints(raw: string | undefined): ScanHints | null {
+  if (!raw) return null;
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!data || typeof data !== 'object') return null;
+  const d = data as Record<string, unknown>;
+  const list = (v: unknown) => (Array.isArray(v) ? v.filter(isFound) : []);
+  return {
+    amounts: list(d.amounts).filter(
+      (f): f is Found<Cents> => Number.isSafeInteger(f.value) && (f.value as number) > 0,
+    ),
+    dates: list(d.dates).filter((f): f is Found<Day> => isDay(f.value)),
+    amountSure: d.amountSure === true,
+    dateSure: d.dateSure === true,
   };
 }

@@ -23,3 +23,4 @@ export { UndoSnackbar } from './UndoSnackbar';
 export { BarChart } from './charts/BarChart';
 export { CategoryBars } from './charts/CategoryBars';
 export { LineChart } from './charts/LineChart';
+export { Pastille } from './Pastille';

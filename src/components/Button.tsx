@@ -37,7 +37,7 @@ export function Button({
   const c = useColors();
   const palette = {
     primary: { bg: c.primary, fg: c.onPrimary, border: c.primary },
-    secondary: { bg: c.surface, fg: c.ink, border: c.lineStrong },
+    secondary: { bg: c.surface, fg: c.ink, border: c.line },
     ghost: { bg: 'transparent', fg: c.link, border: 'transparent' },
     danger: { bg: c.badBg, fg: c.bad, border: c.badLine },
     destructive: { bg: c.bad, fg: c.onPrimary, border: c.bad },
@@ -121,7 +121,7 @@ export function IconButton({
 
 const styles = StyleSheet.create({
   base: {
-    borderRadius: radius.md,
+    borderRadius: radius.pill,
     borderWidth: 1,
     overflow: 'hidden',
     alignItems: 'center',

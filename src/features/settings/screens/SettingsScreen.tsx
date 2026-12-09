@@ -15,6 +15,7 @@ import {
   Segmented,
   TextField,
   useConfirm,
+  Pastille,
 } from '@/components';
 import { updateSettings } from '@/features/budget/domain/actions';
 import { LockSettings } from '@/features/lock/components/LockSettings';
@@ -35,7 +36,7 @@ export function SettingsScreen() {
   const state = useBudget();
   const today = useToday();
   const confirm = useConfirm();
-  const { preferences, setPreferences } = useTheme();
+  const { preferences, setPreferences, colors: c } = useTheme();
   const [buffer, setBuffer] = useState(centsToInput(state.settings.buffer));
   const [bufferError, setBufferError] = useState<string | null>(null);
   const [wiped, setWiped] = useState(false);
@@ -121,6 +122,7 @@ export function SettingsScreen() {
         <View style={{ gap: space.lg }}>
           <Card title="Mes données">
             <ListRow
+              left={<Pastille icon="download" color={c.accent} />}
               title="Sauvegarder, exporter, importer"
               subtitle={
                 state.settings.lastBackupAt
@@ -130,24 +132,35 @@ export function SettingsScreen() {
               onPress={() => router.push('/backup')}
             />
             <Divider />
-            <ListRow title="Catégories" onPress={() => router.push('/categories')} />
+            <ListRow
+              left={<Pastille icon="tag" color={c.accent} />}
+              title="Catégories"
+              onPress={() => router.push('/categories')}
+            />
             <Divider />
-            <ListRow title="Abonnements" onPress={() => router.push('/subscriptions')} />
+            <ListRow
+              left={<Pastille icon="music" color={c.accent} />}
+              title="Abonnements"
+              onPress={() => router.push('/subscriptions')}
+            />
           </Card>
           <Card title="Informations">
             <ListRow
+              left={<Pastille icon="shield" color={c.accent} />}
               title="Confidentialité"
               subtitle="Aucun traceur, aucune connexion"
               onPress={() => router.push('/privacy')}
             />
             <Divider />
             <ListRow
+              left={<Pastille icon="file" color={c.accent} />}
               title="Mentions légales"
               subtitle="Éditeur, conditions d’utilisation, licence"
               onPress={() => router.push('/legal')}
             />
             <Divider />
             <ListRow
+              left={<Pastille icon="bank" color={c.accent} />}
               title="Taux des livrets et leurs sources"
               onPress={() => router.push('/rates')}
             />

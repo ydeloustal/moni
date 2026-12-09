@@ -14,6 +14,7 @@ import type { InteractionState } from '@/components/pressable';
 import { commit, useBudget } from '@/hooks/useBudget';
 import { space, useColors } from '@/theme';
 import { addCategory, categoryUsage, deleteCategory, updateCategory } from '../domain/actions';
+import { CategoryPastille } from '../components/CategoryPastille';
 import { CATEGORY_COLORS } from '../domain/defaults';
 
 export function CategoryScreen() {
@@ -73,6 +74,9 @@ export function CategoryScreen() {
         </>
       }
     >
+      <View style={{ alignItems: 'center', paddingVertical: space.xs }}>
+        <CategoryPastille category={{ name: name || 'Catégorie', color }} size={64} />
+      </View>
       <TextField
         label="Nom"
         value={name}

@@ -15,7 +15,8 @@ import {
 import { CategoryPicker } from '@/features/categories/components/CategoryPicker';
 import { commit, useBudget } from '@/hooks/useBudget';
 import { useToday } from '@/hooks/useToday';
-import { findDuplicates } from '@/features/scan/domain/draft';
+import { FoundChoices } from '@/features/scan/components/FoundChoices';
+import { decodeHints, findDuplicates } from '@/features/scan/domain/draft';
 import { space } from '@/theme';
 import type { Kind } from '@/types/domain';
 import {
@@ -28,7 +29,7 @@ import {
   parseDayInput,
   parseMonthInput,
 } from '@/utils/dates';
-import { formatMoney, parseAmount } from '@/utils/money';
+import { centsToInput, formatMoney, parseAmount } from '@/utils/money';
 import {
   addRule,
   addTx,
@@ -67,6 +68,8 @@ export function OperationScreen() {
     categoryId?: string;
     /** Comma-separated fields the scanner is unsure about. */
     check?: string;
+    /** Values found on the receipt, to pick from (JSON, see encodeHints). */
+    hints?: string;
   }>();
   const state = useBudget();
   const today = useToday();
@@ -167,6 +170,11 @@ export function OperationScreen() {
 
   const scanned = params.scan === '1' && !editing;
   const toCheck = new Set((params.check ?? '').split(',').filter(Boolean));
+  const hints = useMemo(
+    () => (scanned ? decodeHints(params.hints) : null),
+    [scanned, params.hints],
+  );
+  const mustPickAmount = !!hints && !hints.amountSure && hints.amounts.length > 0;
   const scanAmount = parseAmount(values.amount);
   const scanDate = parseDayInput(values.date);
   const duplicates =
@@ -176,12 +184,21 @@ export function OperationScreen() {
 
   const uncertain = [
     toCheck.has('name') ? 'le nom' : '',
-    toCheck.has('amount') ? 'le montant' : '',
+    toCheck.has('amount') && !mustPickAmount ? 'le montant' : '',
     toCheck.has('date') ? 'la date' : '',
   ].filter(Boolean);
-  const scanMessage = uncertain.length
-    ? `Vérifie avant d’enregistrer : ${uncertain.join(', ')} ${uncertain.length > 1 ? 'sont incertains' : 'est incertain'}.`
-    : 'Vérifie les valeurs avant d’enregistrer.';
+  const scanMessage = [
+    mustPickAmount
+      ? hints.amounts.length > 1
+        ? 'Plusieurs montants sont possibles : touche celui que tu as payé.'
+        : 'Montant incertain : touche-le pour le confirmer, ou corrige-le.'
+      : '',
+    uncertain.length
+      ? `Vérifie avant d’enregistrer : ${uncertain.join(', ')} ${uncertain.length > 1 ? 'sont incertains' : 'est incertain'}.`
+      : 'Vérifie les valeurs avant d’enregistrer.',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   const title = editing
     ? values.nature === 'rule'
@@ -227,6 +244,15 @@ export function OperationScreen() {
           }. Enregistre seulement s’il s’agit d’un autre achat.`}
         </Banner>
       ) : null}
+      {scanned ? (
+        <Button
+          kind="ghost"
+          icon="scan"
+          label="Scanner à nouveau"
+          onPress={() => router.replace('/scan')}
+          testID="operation-rescan"
+        />
+      ) : null}
       {!editing && !scanned ? (
         <Button
           icon="scan"
@@ -270,6 +296,7 @@ export function OperationScreen() {
       />
       <TextField
         label="Montant"
+        big
         value={values.amount}
         onChangeText={v => set('amount', v)}
         keyboardType="decimal-pad"
@@ -278,6 +305,16 @@ export function OperationScreen() {
         error={errors.amount}
         testID="operation-amount"
       />
+      {hints ? (
+        <FoundChoices
+          title="Montants trouvés sur le ticket"
+          items={hints.amounts}
+          isSelected={cents => parseAmount(values.amount) === cents}
+          format={formatMoney}
+          onPick={cents => set('amount', centsToInput(cents))}
+          testID="scan-amounts"
+        />
+      ) : null}
       {values.kind === 'exp' ? (
         <CategoryPicker
           categories={state.categories}
@@ -296,7 +333,18 @@ export function OperationScreen() {
           hint="Une opération déjà passée est cochée automatiquement."
           error={errors.date}
         />
-      ) : (
+      ) : null}
+      {values.nature === 'tx' && hints ? (
+        <FoundChoices
+          title="Dates trouvées sur le ticket"
+          items={hints.dates}
+          isSelected={day => parseDayInput(values.date) === day}
+          format={dayToInput}
+          onPick={day => set('date', dayToInput(day))}
+          testID="scan-dates"
+        />
+      ) : null}
+      {values.nature === 'tx' ? null : (
         <>
           <TextField
             label="Jour du mois"
