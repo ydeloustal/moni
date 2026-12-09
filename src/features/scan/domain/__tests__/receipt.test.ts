@@ -1,3 +1,4 @@
+import { auto, single } from './fixtures/crumpledCarrefour';
 import {
   amountsIn,
   guessDate,
@@ -215,5 +216,33 @@ describe('readDate', () => {
 
   it('is only "medium" for a date more than a year old', () => {
     expect(guessDate(stacked('03/02/2024'), '2026-11-25')?.confidence).toBe('medium');
+  });
+});
+
+describe('a real crumpled receipt (Tesseract output)', () => {
+  it('finds the total to pay in the one-column reading ("TOTAL A A PAVER 16,54,")', () => {
+    expect(readTotal(single).best).toEqual({ value: 1654, confidence: 'high', line: 17 });
+  });
+
+  it('confirms it with the card line in the automatic reading ("16,546": € read as a digit)', () => {
+    const reading = readTotal(auto);
+    expect(reading.best?.value).toBe(1654);
+    expect(reading.best?.confidence).toBe('high');
+    expect(reading.ambiguous).toBe(false);
+  });
+
+  it('is sure of the total when both readings are merged', () => {
+    const reading = readTotal([...single, ...auto]);
+    expect(reading.best?.value).toBe(1654);
+    expect(reading.best?.confidence).toBe('high');
+    expect(reading.ambiguous).toBe(false);
+  });
+
+  it('does not invent a date from the unreadable one', () => {
+    expect(readDate([...single, ...auto], '2026-12-09').best).toBeNull();
+  });
+
+  it('reads a weight as a weight', () => {
+    expect(amountsIn('POMMES 0,546 KG 1,64')).toEqual([164]);
   });
 });

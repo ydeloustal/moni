@@ -10,20 +10,30 @@ import { createWorker, PSM, type Worker } from 'tesseract.js';
 import {
   MAX_PDF_PAGES,
   type OcrLine,
+  type OcrOptions,
   type OcrProgress,
   type OcrResult,
   type OcrSource,
 } from './MoniOcr.types';
-import { cleanForOcr, readingQuality } from './preprocess';
+import { readingQuality } from './quality';
 
 const BASE = '/ocr/';
-/** Longest side given to Tesseract: small receipt print stays legible, phones stay fast enough. */
-const MAX_SIDE = 2400;
+/**
+ * Longest side given to Tesseract. Tried on real crumpled receipts: 2000 reads as well as 2400 or
+ * 3000 (more pixels mostly mean more paper texture read as text) and is faster.
+ */
+const MAX_SIDE = 2000;
 /** Small images (screenshots, thumbnails) are enlarged up to this: Tesseract needs tall glyphs. */
 const MIN_SIDE = 1600;
-/** Below this reading quality, the photo is probably sideways: other orientations are tried. */
-const POOR_QUALITY = 0.6;
-const GOOD_QUALITY = 0.75;
+/**
+ * Below this reading quality, the photo is probably sideways: other orientations are tried. Measured
+ * on a real crumpled receipt: 0.48 upright, 0.26 upside down, 0.04 sideways.
+ */
+const POOR_QUALITY = 0.3;
+const GOOD_QUALITY = 0.4;
+
+/** A second reading with another layout can recover what the first one missed. */
+export const hasSecondLayout = true;
 
 export const isOcrAvailable =
   typeof window !== 'undefined' &&
@@ -61,7 +71,8 @@ async function sourceBlob(source: OcrSource): Promise<Blob> {
 
 /**
  * Draws the image on a canvas turned by `quarterTurns` × 90° clockwise, scaled so that its longest
- * side is between MIN_SIDE (at most ×2) and MAX_SIDE, then cleans it for OCR (see preprocess.ts).
+ * side is between MIN_SIDE (at most ×2) and MAX_SIDE. No other clean-up: Tesseract's own
+ * binarisation did better on real photos than lighting correction or contrast stretching.
  */
 function toCanvas(bitmap: ImageBitmap, quarterTurns: number): HTMLCanvasElement {
   const longest = Math.max(bitmap.width, bitmap.height);
@@ -72,7 +83,7 @@ function toCanvas(bitmap: ImageBitmap, quarterTurns: number): HTMLCanvasElement 
   const canvas = document.createElement('canvas');
   canvas.width = sideways ? h : w;
   canvas.height = sideways ? w : h;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas indisponible');
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -80,10 +91,6 @@ function toCanvas(bitmap: ImageBitmap, quarterTurns: number): HTMLCanvasElement 
   ctx.translate(canvas.width / 2, canvas.height / 2);
   ctx.rotate((quarterTurns * Math.PI) / 2);
   ctx.drawImage(bitmap, -w / 2, -h / 2, w, h);
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  cleanForOcr(pixels.data, canvas.width, canvas.height);
-  ctx.putImageData(pixels, 0, 0);
   return canvas;
 }
 
@@ -128,20 +135,25 @@ async function readCanvas(
 export async function recognizeImage(
   source: OcrSource,
   onProgress?: OcrProgress,
+  options: OcrOptions = {},
 ): Promise<OcrResult> {
   progressListener = onProgress;
   let bitmap: ImageBitmap | undefined;
   try {
     bitmap = await createImageBitmap(await sourceBlob(source), { imageOrientation: 'from-image' });
     const started = performance.now();
-    let best: { lines: OcrLine[]; width: number; height: number; quality: number } | undefined;
+    const layout = options.layout ?? 'single';
+    let best:
+      | { lines: OcrLine[]; width: number; height: number; quality: number; turns: number }
+      | undefined;
     // Upright first; a photo taken sideways (no EXIF rotation) reads poorly: try the other turns.
-    for (const turns of [0, 1, 3, 2]) {
+    const turnsToTry = options.quarterTurns !== undefined ? [options.quarterTurns] : [0, 1, 3, 2];
+    for (const turns of turnsToTry) {
       const canvas = toCanvas(bitmap, turns);
-      const lines = await readCanvas(canvas, 0, 'single');
+      const lines = await readCanvas(canvas, 0, layout);
       const quality = readingQuality(lines);
       if (!best || quality > best.quality) {
-        best = { lines, width: canvas.width, height: canvas.height, quality };
+        best = { lines, width: canvas.width, height: canvas.height, quality, turns };
       }
       if (best.quality >= (turns === 0 ? POOR_QUALITY : GOOD_QUALITY)) break;
     }
@@ -150,6 +162,7 @@ export async function recognizeImage(
       width: best!.width,
       height: best!.height,
       engineMs: performance.now() - started,
+      quarterTurns: best!.turns,
     };
   } finally {
     bitmap?.close();

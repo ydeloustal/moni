@@ -66,7 +66,7 @@ const BRANDS: { pattern: RegExp; name: string; categoryId: string }[] = [
 
 /** Lines that are never the store name: greetings, legal mentions, addresses, phone, dates… */
 const NOT_A_NAME =
-  /BIENVENUE|MERCI|A BIENTOT|TICKET|FACTURE|DEVIS|RECU|CAISSE|SIRET|SIREN|TVA|\bTEL\b|TELEPHONE|WWW|HTTP|@|\bRUE\b|\bAVENUE\b|\bAV\b|\bBD\b|\bBOULEVARD\b|\bPLACE\b|\bROUTE\b|\bCHEMIN\b|\bZ\.?A\.?C?\b|\bCEDEX\b|\b\d{5}\b|\bDATE\b|\bHEURE\b|\bCLIENT\b|\bMAGASIN\b|\bCOPIE\b|\bDUPLICATA\b/;
+  /LUNDI|MARDI|MERCREDI|JEUDI|VENDREDI|SAMEDI|DIMANCH|OUVERT|HORAIRE|\bTVA\b|DESCRIPTION|BIENVENUE|MERCI|A BIENTOT|TICKET|FACTURE|DEVIS|RECU|CAISSE|SIRET|SIREN|TVA|\bTEL\b|TELEPHONE|WWW|HTTP|@|\bRUE\b|\bAVENUE\b|\bAV\b|\bBD\b|\bBOULEVARD\b|\bPLACE\b|\bROUTE\b|\bCHEMIN\b|\bZ\.?A\.?C?\b|\bCEDEX\b|\b\d{5}\b|\bDATE\b|\bHEURE\b|\bCLIENT\b|\bMAGASIN\b|\bCOPIE\b|\bDUPLICATA\b/;
 
 /** "CARREFOUR MARKET 0123" → "CARREFOUR MARKET": the key used to recognise a store between receipts. */
 export function merchantKey(name: string): string {
@@ -86,21 +86,88 @@ const titleCase = (text: string): string =>
       (_, sep: string, letter: string) => sep + letter.toUpperCase(),
     );
 
-/** Store name: a known brand anywhere on the receipt, otherwise the first meaningful line near the top. */
+/** Brand names long enough to be recognised with one or two letters misread ("CARREF0UR"). */
+const FUZZY_BRANDS: { key: string; name: string }[] = [
+  ['CARREFOUR', 'Carrefour'],
+  ['LECLERC', 'E.Leclerc'],
+  ['AUCHAN', 'Auchan'],
+  ['INTERMARCHE', 'Intermarché'],
+  ['MONOPRIX', 'Monoprix'],
+  ['FRANPRIX', 'Franprix'],
+  ['CASINO', 'Casino'],
+  ['PICARD', 'Picard'],
+  ['BIOCOOP', 'Biocoop'],
+  ['PHARMACIE', 'Pharmacie'],
+  ['BOULANGERIE', 'Boulangerie'],
+  ['DECATHLON', 'Decathlon'],
+  ['CASTORAMA', 'Castorama'],
+  ['STARBUCKS', 'Starbucks'],
+].map(([key, name]) => ({ key: key!, name: name! }));
+
+/** Edit distance, stopped early above `max`. */
+function distance(a: string, b: string, max: number): number {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    let best = i;
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = Math.min(
+        prev[j]! + 1,
+        row[j - 1]! + 1,
+        prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+      best = Math.min(best, row[j]!);
+    }
+    if (best > max) return max + 1;
+    prev = row;
+  }
+  return prev[b.length]!;
+}
+
+/**
+ * A line that reads like a name rather than OCR noise ("El : Eee", "suc ie8 Drges"): confident
+ * enough when the engine says so, mostly letters, with at least one real word of 4+ letters.
+ */
+function looksLikeName(line: TextLine, text: string): boolean {
+  if (line.confidence !== undefined && line.confidence > 0 && line.confidence < 0.6) return false;
+  if (/[«»$\\|{}<>#*_~“”"!?;]/.test(text)) return false;
+  const compact = text.replace(/\s/g, '');
+  const letters = compact.replace(/[^A-Z]/g, '').length;
+  if (letters < 3 || letters < compact.length * 0.7) return false;
+  const words = text.split(/[^A-Z0-9']+/).filter(Boolean);
+  if (words.some(w => /\d/.test(w) && /[A-Z]/.test(w))) return false; // "IE8": misread
+  // Real words have vowels; "SHQ" is noise (acronym brands like SFR or KFC are matched above).
+  if (words.some(w => w.length >= 3 && /^[A-Z]+$/.test(w) && !/[AEIOUY]/.test(w))) return false;
+  return words.some(w => w.length >= 4 && /[AEIOUY]/.test(w) && !/^(.)\1+$/.test(w));
+}
+
+/**
+ * Store name: a known brand anywhere on the receipt (exact, then with a letter or two misread),
+ * otherwise the first line near the top that reads like a name. Null rather than OCR noise: the
+ * user types the name.
+ */
 export function guessMerchant(lines: readonly TextLine[]): Guess<string> | null {
+  const texts = lines.map(l => normalize(l.text));
   for (let i = 0; i < lines.length; i++) {
-    const text = normalize(lines[i]!.text);
-    const brand = BRANDS.find(b => b.pattern.test(text));
+    const brand = BRANDS.find(b => b.pattern.test(texts[i]!));
     if (brand) return { value: brand.name, confidence: 'high', line: i };
+  }
+  for (let i = 0; i < lines.length; i++) {
+    for (const token of texts[i]!.split(/[^A-Z0-9]+/)) {
+      if (token.length < 6) continue;
+      const brand = FUZZY_BRANDS.find(
+        b => distance(token, b.key, b.key.length >= 9 ? 2 : 1) <= (b.key.length >= 9 ? 2 : 1),
+      );
+      if (brand) return { value: brand.name, confidence: 'medium', line: i };
+    }
   }
   // The name is printed first; only the first lines are considered (lines are in reading order).
   const top = [...lines.keys()].sort((a, b) => lines[a]!.box[1] - lines[b]!.box[1]).slice(0, 6);
   for (const i of top) {
     const raw = lines[i]!.text.trim();
-    const text = normalize(raw);
-    const letters = text.replace(/[^A-Z]/g, '').length;
-    if (letters < 3 || letters < text.replace(/\s/g, '').length / 2 || NOT_A_NAME.test(text))
-      continue;
+    const text = texts[i]!;
+    if (NOT_A_NAME.test(text) || !looksLikeName(lines[i]!, text)) continue;
     return {
       value: titleCase(raw.replace(/\s+/g, ' ')).slice(0, 40),
       confidence: 'medium',

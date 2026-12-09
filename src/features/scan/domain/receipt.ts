@@ -15,6 +15,8 @@ export interface TextLine {
   text: string;
   /** [x, y, width, height], top-left origin. */
   box: [number, number, number, number];
+  /** 0–1 when the OCR engine gives one (0 can mean "no estimate"). */
+  confidence?: number;
 }
 
 export type Confidence = 'high' | 'medium' | 'low';
@@ -101,9 +103,10 @@ export function normalize(text: string): string {
 // --- Amounts ---------------------------------------------------------------------------------------
 
 // "12,50" "1 234,56" "1.234,56" "12.50" "-3,20" "3,20-". Two decimals required: avoids quantities
-// and codes. Not part of a date or a time ("21.11.26", "14.32.05").
+// and codes. Not part of a date or a time ("21.11.26", "14.32.05"). A third decimal after a comma is
+// the currency sign misread ("16,54€" → "16,546"), unless a unit follows ("0,546 KG").
 const AMOUNT =
-  /(?<![\d.,/:])(-\s?)?(\d{1,3}(?:[ .]\d{3})+|\d+)\s?[,.]\s?(\d{2})(?![\d%]|[.,/:]\d)(\s?-(?!\d))?/g;
+  /(?<![\d.,/:])(-\s?)?(\d{1,3}(?:[ .]\d{3})+|\d+)\s?([,.])\s?(\d{2})(\d)?(?![\d%]|[.,/:]\d)(\s?(?:KG|K|G|GR|L|ML|CL)\b)?(\s?-(?!\d))?/g;
 /** Above this, a "number" is a reference or a phone number, not a receipt amount (1 000 000 €). */
 const MAX_AMOUNT = 100_000_000;
 
@@ -115,9 +118,11 @@ interface AmountAt {
 function amountsAt(normalized: string): AmountAt[] {
   const out: AmountAt[] = [];
   for (const m of normalized.matchAll(AMOUNT)) {
-    const cents = Number(m[2]!.replace(/[ .]/g, '')) * 100 + Number(m[3]);
+    const [, minus, int, sep, dec, stray, unit, trailingMinus] = m;
+    if (stray && (sep !== ',' || unit)) continue;
+    const cents = Number(int!.replace(/[ .]/g, '')) * 100 + Number(dec);
     if (cents > MAX_AMOUNT) continue;
-    out.push({ cents: m[1] || m[4] ? -cents : cents, start: m.index });
+    out.push({ cents: minus || trailingMinus ? -cents : cents, start: m.index });
   }
   return out;
 }
@@ -152,7 +157,7 @@ const LABELS: LabelRule[] = [
     label: 'Total remises',
   },
   {
-    re: /NET A PAYER|(?:RESTE |TOTAL |MONTANT )?A (?:PAYER|REGLER)|TOTAL T\.?T\.?C\.?|MONTANT T\.?T\.?C\.?|PRIX T\.?T\.?C\.?|TOTAL (?:EUR(?:OS?)?|€)|TOTAL DU\b|SOMME DUE|TOTAL TICKET|TOTAL GENERAL/g,
+    re: /NET A PA[YVI]ER|(?:RESTE |TOTAL |MONTANT )?A (?:PA[YVI]ER|REGLER)|TOTAL T\.?T\.?C\.?|MONTANT T\.?T\.?C\.?|PRIX T\.?T\.?C\.?|TOTAL (?:EUR(?:OS?)?|€)|TOTAL DU\b|SOMME DUE|TOTAL TICKET|TOTAL GENERAL/g,
     kind: 'due',
     label: 'Total à payer',
   },
@@ -167,7 +172,7 @@ const LABELS: LabelRule[] = [
     kind: 'payment',
     label: 'Paiement',
   },
-  { re: /\bTOTAL\b/g, kind: 'total', label: 'Total' },
+  { re: /\bTO[TI]A[L1I]\b/g, kind: 'total', label: 'Total' },
   {
     re: /\bT\.?V\.?A\.?\b|\bH\.?T\.?\b|\bREMISES?\b|\bECONOMI\w*|\bFIDELITE\b|\bPOINTS?\b|\bCAGNOTTE\b|\bAVANTAGE\w*|\bBON D.?ACHAT\b|\bNB\.? ?ART\w*|\bQTE\b|\bARRONDI\b|\bPOURBOIRE\b|\bDONT\b|\bSOLDE\b/g,
     kind: 'other',

@@ -12,6 +12,19 @@ export interface OcrResult {
   height: number;
   /** Time spent in the OCR engine only. */
   engineMs: number;
+  /** Web: quarter turns (clockwise) applied to read the image upright. */
+  quarterTurns?: number;
+}
+
+/** Web only (the native engines have a single mode). */
+export interface OcrOptions {
+  /**
+   * 'single': one column of text, labels and amounts on one line (receipts, default).
+   * 'auto': automatic layout; reads other parts of a hard photo, used as a second look.
+   */
+  layout?: 'single' | 'auto';
+  /** Reuse the orientation found by a previous reading instead of searching it again. */
+  quarterTurns?: number;
 }
 
 /**
