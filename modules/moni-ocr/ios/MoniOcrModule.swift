@@ -90,6 +90,9 @@ public class MoniOcrModule: Module {
     request.recognitionLevel = .accurate
     request.recognitionLanguages = ["fr-FR", "en-US"]
     request.usesLanguageCorrection = true
+    // Default is 1/32 of the image height: on a long receipt or an A4 page, most of the print is
+    // smaller than that and would be skipped. Keep anything at least ~8 px tall.
+    request.minimumTextHeight = Float(min(1.0 / 32.0, max(8.0 / height, 0.002)))
     try VNImageRequestHandler(cgImage: cgImage, orientation: orientation, options: [:]).perform([request])
     let observations = request.results ?? []
     return observations.compactMap { obs in
