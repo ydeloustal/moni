@@ -9,8 +9,54 @@ export function Hero({ children, style }: { children: ReactNode; style?: ViewSty
   const c = useColors();
   return (
     <View style={[styles.hero, { backgroundColor: c.hero, borderColor: c.heroLine }, style]}>
+      {/* Soft accent glow in the top-right corner (decorative). */}
+      <View
+        pointerEvents="none"
+        importantForAccessibility="no-hide-descendants"
+        accessibilityElementsHidden
+        style={[
+          styles.glow,
+          { backgroundColor: c.accentSolid, boxShadow: `0 0 90px 60px ${c.accentSolid}` },
+        ]}
+      />
       {children}
     </View>
+  );
+}
+
+/**
+ * Big amount of a Hero: the euros in full size, the cents and the currency smaller and dimmed
+ * ("2 184,37 €"). Screen readers get the whole amount from `label`.
+ */
+export function HeroAmount({
+  text,
+  label,
+  bad,
+  testID,
+}: {
+  text: string;
+  label: string;
+  bad?: boolean;
+  testID?: string;
+}) {
+  const comma = text.lastIndexOf(',');
+  const main = comma < 0 ? text : text.slice(0, comma);
+  const rest = comma < 0 ? '' : text.slice(comma);
+  return (
+    <AppText
+      variant="hero"
+      tone={bad ? 'heroBad' : 'onHero'}
+      numeric
+      accessibilityLabel={label}
+      testID={testID}
+    >
+      {main}
+      {rest ? (
+        <AppText variant="title" tone={bad ? 'heroBad' : 'heroMuted'} numeric>
+          {rest}
+        </AppText>
+      ) : null}
+    </AppText>
   );
 }
 
@@ -70,7 +116,22 @@ export function DayChip({ day, tone = 'default' }: { day: Day; tone?: 'default' 
 }
 
 const styles = StyleSheet.create({
-  hero: { borderRadius: radius.xl, borderWidth: 1, padding: space.lg + 4, gap: space.xs },
+  hero: {
+    borderRadius: radius.xl,
+    borderWidth: 1,
+    padding: space.lg + 4,
+    gap: space.xs,
+    overflow: 'hidden',
+  },
+  glow: {
+    position: 'absolute',
+    top: -20,
+    right: -20,
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    opacity: 0.6,
+  },
   tile: { flexGrow: 1, flexBasis: 140, borderRadius: radius.lg - 4, padding: space.md + 2, gap: 2 },
   day: {
     width: 42,
