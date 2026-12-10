@@ -92,18 +92,18 @@ Toutes les paires texte / fond respectent le contraste WCAG AA (4,5:1) dans les 
 
 ### Éditeur
 
-|                                 |                                                                                                        |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| **Éditeur**                     | Yoan Deloustal, à titre non professionnel (particulier), sans but lucratif                             |
-| **Directeur de la publication** | Yoan Deloustal                                                                                         |
-| **Contact**                     | yoandeloustal45@gmail.com                                                                              |
-| **Hébergement web**             | À compléter avant la mise en ligne                                                                     |
-| **Distribution mobile**         | Prévue sur Google Play (Google Ireland Limited) et l'App Store (Apple Distribution International Ltd.) |
+|                                 |                                                                                                                                                   |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Éditeur**                     | Yoan Deloustal, à titre non professionnel (particulier), sans but lucratif                                                                        |
+| **Directeur de la publication** | Yoan Deloustal                                                                                                                                    |
+| **Contact**                     | contact@ydeloustal.fr                                                                                                                             |
+| **Hébergement web**             | PulseHeberg (SAS, RCS Toulon 824 070 619), 9 boulevard de Strasbourg, 83000 Toulon, France · +33 (0)4 22 14 13 60 · serveur situé à Nice (France) |
+| **Distribution mobile**         | Prévue sur Google Play (Google Ireland Limited) et l'App Store (Apple Distribution International Ltd.)                                            |
 
 ### Licence et droits d'auteur
 
 ```
-Required Notice: Copyright (c) 2026 Yoan Deloustal (yoandeloustal45@gmail.com)
+Required Notice: Copyright (c) 2026 Yoan Deloustal (contact@ydeloustal.fr)
 ```
 
 Le code source est publié sous la **[PolyForm Noncommercial License 1.0.0](LICENSE)** : une licence « source
@@ -133,7 +133,7 @@ pour tous et pour tout usage.
 
 Le logo et les éléments graphiques de Moni sont la propriété de l'éditeur. Les bibliothèques tierces restent soumises
 à leurs propres licences ([liste](THIRD_PARTY_NOTICES.md)). Pour une utilisation commerciale du code :
-yoandeloustal45@gmail.com.
+contact@ydeloustal.fr.
 
 **Contributions** : en soumettant une contribution, tu acceptes qu'elle soit distribuée sous la licence du projet et
 que Yoan Deloustal puisse l'utiliser, la modifier et la distribuer, y compris dans sa propre distribution de Moni.
@@ -142,14 +142,19 @@ que Yoan Deloustal puisse l'utiliser, la modifier et la distribuer, y compris da
 
 > [!TIP]
 > **Moni ne collecte, ne reçoit et ne transmet aucune donnée.** Tout reste sur ton appareil ; l'éditeur n'a accès à
-> rien. Google Play : aucune donnée collectée ni partagée. App Store : données non collectées.
+> aucune de tes données de budget. Google Play : aucune donnée collectée ni partagée. App Store : données non
+> collectées.
 
 - Tes données sont conservées sur ton appareil jusqu'à ce que tu les effaces (Réglages → « Effacer toutes mes
   données », ou désinstallation).
 - Les sauvegardes sont chiffrées avec ta phrase de passe ; les exports pour tableur ne le sont pas, garde-les en lieu sûr.
-- La caméra ne sert qu'à scanner les QR codes d'un transfert ; aucune image n'est enregistrée.
+- La caméra ne sert qu'à scanner les QR codes d'un transfert et à photographier un ticket ou une facture ; la lecture
+  se fait sur ton appareil et aucune image n'est conservée.
 - La biométrie est gérée par ton téléphone : Moni ne reçoit aucune donnée biométrique.
-- Pour toute question : yoandeloustal45@gmail.com. Tu peux aussi saisir la CNIL ([cnil.fr](https://www.cnil.fr)).
+- Comme tout site, le serveur qui distribue la version web enregistre des journaux de connexion (adresse IP, date,
+  fichier demandé, navigateur), conservés environ 14 jours pour le fonctionnement et la sécurité du site, sans aucune
+  donnée de budget ni statistique de fréquentation. Les applications Android et iOS ne le contactent jamais.
+- Pour toute question : contact@ydeloustal.fr. Tu peux aussi saisir la CNIL ([cnil.fr](https://www.cnil.fr)).
 
 ### Responsabilité
 
@@ -196,7 +201,7 @@ npm run check
 > Moni ne doit faire **aucun appel réseau**. Toute contribution doit respecter cette règle ; le linter la vérifie
 > automatiquement.
 
-**Questions** : yoandeloustal45@gmail.com · **Bugs et idées** : [issues GitHub](https://github.com/ydeloustal/moni/issues)
+**Questions** : contact@ydeloustal.fr · **Bugs et idées** : [issues GitHub](https://github.com/ydeloustal/moni/issues)
 
 <br />
 

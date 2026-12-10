@@ -1,16 +1,17 @@
 # Politique de confidentialité de Moni
 
-_Dernière mise à jour : 6 novembre 2026_
+_Dernière mise à jour : 10 décembre 2026_
 
 ## En bref
 
 **Moni ne collecte, ne reçoit et ne transmet aucune donnée.** Tes informations restent sur ton appareil (téléphone,
-tablette ou navigateur). Il n'y a ni compte, ni serveur de données, ni publicité, ni mesure d'audience, ni traceur, ni
-rapport de plantage automatique.
+tablette ou navigateur). Il n'y a ni compte, ni serveur de données, ni publicité, ni traceur, ni mesure d'audience,
+ni rapport de plantage automatique. Seul le serveur qui distribue la version web enregistre, comme tout site, des
+journaux de connexion techniques, conservés environ 14 jours (voir « Version web : journaux du serveur »).
 
 ## Éditeur
 
-Yoan Deloustal, particulier — contact : yoandeloustal45@gmail.com. Voir aussi les [mentions légales](LEGAL_NOTICE.md).
+Yoan Deloustal, particulier — contact : contact@ydeloustal.fr. Voir aussi les [mentions légales](LEGAL_NOTICE.md).
 
 ## Données traitées et lieu de stockage
 
@@ -28,8 +29,32 @@ L'éditeur n'a accès à **aucune** de ces données : elles ne lui sont jamais e
 L'application ne contacte aucun serveur : pas de compte, pas de synchronisation, pas de mise à jour à distance, pas
 de téléchargement de taux, pas de polices ni d'images externes. Sur Android, l'application ne demande même pas la
 permission d'accès à Internet (sa seule permission sensible est la caméra, pour le transfert par QR code et la photo d'un ticket). Dans un navigateur, une politique de sécurité du contenu interdit à la page toute
-requête réseau ; seule la version web elle-même est chargée depuis son hébergeur, comme n'importe quel site (cet
-hébergeur peut voir l'adresse IP de la connexion, comme pour toute page web, mais ne reçoit aucune donnée de budget).
+requête réseau ; seule la version web elle-même est chargée depuis son serveur, comme n'importe quel site (ce
+serveur voit l'adresse IP de la connexion, comme pour toute page web, mais ne reçoit aucune donnée de budget ; voir
+« Version web : journaux du serveur »).
+
+## Version web : journaux du serveur
+
+La version web est distribuée par un serveur administré par l'éditeur et loué à PulseHeberg, situé en France (voir
+les [mentions légales](LEGAL_NOTICE.md)). Les applications Android et iOS ne contactent jamais ce serveur.
+
+Comme tout serveur web, il tient des journaux techniques. Pour chaque fichier demandé, ils contiennent l'adresse IP,
+la date et l'heure, l'adresse du fichier demandé, le code de réponse et la taille envoyée, la page d'origine et
+l'identification du navigateur. En cas d'erreur, un journal d'erreurs garde aussi l'adresse IP et la requête en cause.
+Ils ne contiennent aucune donnée de budget.
+
+- **Utilité** : faire fonctionner le site, diagnostiquer les erreurs et assurer sa sécurité (intérêt légitime de
+  l'éditeur). Ils ne servent à aucune statistique de fréquentation, aucune mesure d'audience ni aucune publicité, et
+  ne sont transmis à personne.
+- **Accès** : seules les personnes disposant d'un accès administrateur au serveur peuvent les consulter, directement
+  ou depuis l'outil d'administration du serveur.
+- **Durée** : environ 14 jours (rotation quotidienne, 14 journaux conservés), puis suppression automatique.
+
+Avant le 10 décembre 2026, ces journaux alimentaient aussi les statistiques de fréquentation de l'outil
+d'administration du serveur. Ce n'est plus le cas, et les statistiques déjà calculées pour Moni ont été supprimées le
+10 décembre 2026. Les copies présentes dans les sauvegardes du serveur disparaîtront à l'expiration de leur délai de
+conservation, soit sous 7 jours (au plus tard le 17 décembre 2026). Les anciennes lignes du journal qui servait à ces
+statistiques sont supprimées automatiquement d'ici le 24 décembre 2026.
 
 ## Lecture de tickets, factures et devis
 
@@ -83,10 +108,11 @@ données », ou désinstallation de l'application (ou suppression des données d
 
 ## Tes droits
 
-L'éditeur ne détenant aucune donnée te concernant, il ne peut ni y accéder, ni les rectifier, ni les effacer : tu en
-gardes la maîtrise complète sur ton appareil. Pour toute question : yoandeloustal45@gmail.com (ton adresse e-mail et ton message servent uniquement à te
-répondre, puis ne sont pas conservés au-delà de l'échange). Tu peux aussi
-adresser une réclamation à la CNIL (www.cnil.fr).
+L'éditeur ne détient aucune de tes données de budget : il ne peut ni y accéder, ni les rectifier, ni les effacer ; tu
+en gardes la maîtrise complète sur ton appareil. Pour les journaux du serveur web et les messages que tu lui envoies,
+tu peux exercer tes droits (accès, effacement, opposition) auprès de l'éditeur. Pour toute question :
+contact@ydeloustal.fr (ton adresse e-mail et ton message servent uniquement à te répondre, puis ne sont pas
+conservés au-delà de l'échange). Tu peux aussi adresser une réclamation à la CNIL (www.cnil.fr).
 
 ## Enfants
 

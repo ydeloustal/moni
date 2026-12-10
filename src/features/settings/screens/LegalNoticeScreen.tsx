@@ -11,12 +11,24 @@ export function LegalNoticeScreen() {
             lucratif.
           </AppText>
           <AppText tone="ink2" selectable>
-            Contact : yoandeloustal45@gmail.com
+            Contact : contact@ydeloustal.fr
           </AppText>
           <AppText tone="ink2">Directeur de la publication : Yoan Deloustal.</AppText>
+          <AppText tone="ink2">
+            Pour la version web, l’éditeur fait usage de la faculté prévue à l’article 1-1, II de la
+            loi n° 2004-575 du 21 juin 2004 pour la confiance dans l’économie numérique (LCEN) : ses
+            coordonnées complètes sont communiquées à l’hébergeur, qui ne peut les révéler que dans
+            les conditions prévues par la loi.
+          </AppText>
         </Card>
 
-        <Card title="Distribution">
+        <Card title="Hébergement et distribution">
+          <AppText tone="ink2" selectable>
+            La version web (moni.ydeloustal.fr) est hébergée sur un serveur loué à PulseHeberg,
+            société par actions simplifiée, RCS Toulon 824 070 619, 9 boulevard de Strasbourg, 83000
+            Toulon, France. Téléphone : +33 (0)4 22 14 13 60. Le serveur est situé à Nice (France)
+            et administré par l’éditeur.
+          </AppText>
           <AppText tone="ink2">
             Les applications Android et iOS sont distribuées par Google Play (Google Ireland
             Limited, Gordon House, Barrow Street, Dublin 4, Irlande) et l’App Store (Apple
@@ -95,9 +107,11 @@ export function LegalNoticeScreen() {
 
         <Card title="Données personnelles">
           <AppText tone="ink2">
-            Moni ne collecte aucune donnée (voir Réglages → Confidentialité). Si tu écris à
-            l’adresse de contact, ton adresse e-mail et ton message servent uniquement à te
-            répondre.
+            Moni ne collecte aucune donnée (voir Réglages → Confidentialité). Comme tout site, le
+            serveur qui distribue la version web enregistre des journaux de connexion techniques,
+            conservés environ 14 jours, sans aucune donnée de budget ni statistique de
+            fréquentation. Si tu écris à l’adresse de contact, ton adresse e-mail et ton message
+            servent uniquement à te répondre.
           </AppText>
         </Card>
 
