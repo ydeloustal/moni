@@ -147,6 +147,44 @@ qui ajoutent notamment HSTS. `deploy/nginx/moni.conf` en est l'équivalent auton
 pour réinstaller Moni sur un autre serveur nginx : **ne l'installe pas par-dessus la configuration
 actuelle**, qui fonctionne.
 
+Comportement vérifié le 10/12/2026 : en-têtes de sécurité, cache, redirection HTTP → HTTPS et fallback
+SPA sont identiques. Seul écart visible : en production, un fichier absent sous `/_expo/static/` renvoie
+`index.html` (200, `no-cache`) au lieu d'un 404. Les **journaux** diffèrent, et la politique de
+confidentialité doit en tenir compte.
+
+**Moni est exclue des statistiques de trafic HostKeep depuis le 10/12/2026** (politique de
+confidentialité). Les deux lignes `include snippets/mmi-log-traffic.conf;` des blocs de Moni ont été
+remplacées par un commentaire ; l'ancienne version est sauvegardée dans
+`/var/backups/moni.conf.bak-20261209-234529`. Les anciennes statistiques de Moni (hôtes
+`moni.ydeloustal.fr` et ancienne adresse `moni.mmi24c04.mmi-troyes.fr`, 3 788 lignes des tables
+`traffic_daily`, `traffic_visitors` et `traffic_top`) ont été supprimées de la base HostKeep le
+10/12/2026 ; leurs copies dans les sauvegardes HostKeep (7 jours) disparaissent au plus tard le
+17/12/2026. Il reste :
+
+| Journal (`/var/log/nginx/`) | Source en production                       | Format           |
+| --------------------------- | ------------------------------------------ | ---------------- |
+| `moni-access.log`           | bloc HTTPS de Moni                         | `combined`       |
+| `moni-error.log`            | bloc HTTPS de Moni                         | erreurs nginx    |
+| `other_vhosts_access.log`   | bloc HTTP de Moni (redirection vers HTTPS) | `vhost_combined` |
+| `error.log`                 | bloc HTTP de Moni                          | erreurs nginx    |
+
+Ces fichiers suivent `/etc/logrotate.d/nginx` : rotation quotidienne, 14 fichiers conservés (environ
+14 jours). Ils ne sont pas inclus dans les sauvegardes HostKeep. Le panneau HostKeep peut toujours
+en afficher les dernières lignes (Journaux, permission `logs.view`), mais n'en tire plus de statistiques.
+
+À ne pas faire :
+
+- ne pas réinclure `snippets/mmi-log-traffic.conf` ni `snippets/hostkeep-traffic.conf` dans `moni.conf`,
+  même si le panneau HostKeep signale « 1 site Nginx non compté — à compléter » : c'est voulu ;
+- toute modification des journaux de Moni doit être reportée dans `docs/PRIVACY_POLICY.md`.
+
+Pour vérifier que Moni n'alimente plus les statistiques, le journal de trafic du jour ne doit contenir
+aucune ligne de Moni (doit afficher 0) :
+
+```bash
+sudo grep -c '^moni.ydeloustal.fr ' /var/log/nginx/hostkeep-traffic.log
+```
+
 Le certificat Let's Encrypt du sous-domaine s'obtient sans toucher aux fichiers nginx :
 
 ```bash

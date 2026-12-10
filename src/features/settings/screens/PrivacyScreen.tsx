@@ -12,8 +12,8 @@ export function PrivacyScreen() {
       <Grid max={2}>
         <Card title="En bref">
           <AppText>
-            Moni ne collecte aucune donnée. Il n’y a ni compte, ni serveur, ni publicité, ni mesure
-            d’audience, ni rapport de plantage.
+            Moni ne collecte aucune donnée. Il n’y a ni compte, ni serveur de données, ni publicité,
+            ni mesure d’audience, ni rapport de plantage.
           </AppText>
         </Card>
         <Card title="Connexions réseau">
@@ -22,7 +22,7 @@ export function PrivacyScreen() {
             L’application ne contacte aucun serveur : pas de mise à jour à distance, pas de
             téléchargement de taux, pas de polices ni d’images externes.
             {Platform.OS === 'web'
-              ? ' La version web fonctionne hors ligne une fois chargée.'
+              ? ' La version web est chargée depuis le serveur de l’éditeur qui, comme tout site, enregistre des journaux de connexion (adresse IP, date, fichier demandé, navigateur), conservés environ 14 jours pour le fonctionnement et la sécurité du site, sans aucune donnée de budget ni statistique de fréquentation. Elle fonctionne ensuite hors ligne.'
               : ' Sur Android, la permission Internet n’est même pas demandée.'}
           </AppText>
         </Card>
@@ -45,7 +45,7 @@ export function PrivacyScreen() {
         <Card title="Effacer mes données">
           <AppText tone="ink2">
             Réglages → « Effacer toutes mes données », ou désinstalle l’application. L’éditeur ne
-            détient aucune donnée te concernant.
+            détient aucune de tes données de budget.
           </AppText>
         </Card>
         <Card title="Repères financiers">

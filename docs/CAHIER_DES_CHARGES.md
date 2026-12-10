@@ -1,7 +1,7 @@
-# Cahier des charges : Moni (v1.0.0)
+# Cahier des charges : Moni (v1.5.0)
 
-> Synthèse rédigée le 04/11/2026 à partir du README, de `docs/`, de `SECURITY.md`, de `app.json` et du code de `src/`.
-> L'état décrit est celui du 22/10/2026 (dernier point documenté dans [STATUS.md](STATUS.md)).
+> Synthèse rédigée le 04/11/2026, mise à jour le 09/12/2026 pour la version 1.5.0 à partir du code et des documents
+> de ce dépôt (`app.config.ts`, `docs/`, `src/`). Les renvois vers des documents absents du dépôt ont été retirés.
 
 ---
 
@@ -9,7 +9,7 @@
 
 **Moni** est une application de **gestion de budget personnel** pour le **Web, Android et iOS**, conçue pour protéger la vie privée : toutes les données restent sur l'appareil de l'utilisateur. Il n'y a ni compte, ni serveur de données, ni publicité, ni traceur.
 
-Elle prend la suite d'une **ancienne version PHP** (`legacy/`), utilisée par une seule personne et hébergée sur un VPS. Les calculs de cette version ont été repris en TypeScript et l'interface a été entièrement réécrite.
+Elle prend la suite d'une **ancienne version PHP** (hors de ce dépôt), utilisée par une seule personne et hébergée sur un VPS. Les calculs de cette version ont été repris en TypeScript et l'interface a été entièrement réécrite.
 
 ## 2. Objectifs
 
@@ -66,8 +66,8 @@ Elle prend la suite d'une **ancienne version PHP** (`legacy/`), utilisée par un
 - **Livrets réglementés** : Livret A, LDDS, LEP, CEL, PEL (au taux de sa « génération », selon la date d'ouverture). Livret jeune avec contrôle du plancher légal. Livret bancaire ou autre avec un taux saisi par l'utilisateur et un rappel de vérification après 6 mois. Plafonds pris en compte.
 - Versements et retraits, **intérêts estimés selon la règle officielle des quinzaines**, y compris quand le taux change en cours d'année.
 - **Un taux n'est jamais inventé** : une quinzaine sans taux connu est signalée comme telle.
-- **Taux datés et sourcés** (Journal officiel, Service-Public.fr) dans `rates/regulated.json`, avec une alerte si une révision est en retard. Voir [RATES.md](RATES.md).
-- Une **mise à jour des taux par le réseau** est possible : facultative, désactivée par défaut, avec un fichier signé en Ed25519.
+- **Taux datés et sourcés** (Journal officiel, Service-Public.fr) dans `src/features/savings/data/regulated.json`, avec une alerte si une révision est en retard. Voir [RATES.md](RATES.md).
+- **Aucune mise à jour des taux par le réseau** : les taux sont intégrés à l'application et une nouvelle version est publiée à chaque révision.
 
 ### 4.8 Objectifs et simulateur
 
@@ -84,80 +84,93 @@ Elle prend la suite d'une **ancienne version PHP** (`legacy/`), utilisée par un
 - **Sauvegarde chiffrée `.moni`** (Argon2id + XChaCha20-Poly1305), avec une phrase de passe d'au moins 10 caractères et un rappel au bout de 30 jours.
 - **Exports JSON** (toutes les données) et **CSV** (opérations), avec une protection contre l'injection de formules dans le CSV.
 - **Import** : sauvegarde Moni, export JSON, ou **export de l'ancienne version PHP** converti automatiquement (euros convertis en centimes, abonnements, coches conservées).
-- **Récupération** : si le fichier de données est abîmé, la version précédente est utilisée. Sinon un écran propose de restaurer une sauvegarde. Rien n'est jamais effacé automatiquement.
-- Détails : [BACKUP.md](BACKUP.md).
+- **Récupération** : si les données enregistrées sont illisibles, la dernière copie saine est utilisée (trois copies sont conservées). Sinon un écran propose de restaurer une sauvegarde. Rien n'est jamais effacé automatiquement.
 
-### 4.11 Réglages et confidentialité
+### 4.11 Verrouillage
 
-- Thème clair ou sombre, marge de sécurité, page « Confidentialité » (aucun traceur, liste des connexions réseau), **« Effacer toutes mes données »**.
+- **Code à 6 chiffres obligatoire**, choisi au premier lancement (suites et chiffres répétés refusés), et **biométrie** (empreinte, visage) si l'appareil le permet.
+- Le code n'est jamais stocké : seule une empreinte salée (PBKDF2), dans le Keychain ou le Keystore (dans le stockage du site sur le web).
+- Attentes croissantes après 5 échecs (30 s, puis doublées, jusqu'à 15 min). Nouveau verrouillage après une minute en arrière-plan.
+- Code oublié : effacer les données de l'appareil puis restaurer une sauvegarde.
 
-### 4.12 Écrans
+### 4.12 Transfert entre appareils
 
-- Onglets : **Accueil**, **Opérations**, **Historique**, **Épargne**, **Réglages**.
-- Fenêtres : opération, solde, catégorie, livret, objectif, taux, sauvegarde, confidentialité.
+- Copie de toutes les données vers un autre appareil par une **boucle de QR codes**, sans réseau : données compressées puis chiffrées (Argon2id + XChaCha20-Poly1305) avec un **code à usage unique** de 10 caractères affiché par l'appareil qui envoie.
+- L'appareil qui reçoit **remplace** ses données après confirmation.
+- Accessible au premier lancement (« J'ai déjà Moni sur un autre appareil ») et depuis la sauvegarde.
+
+### 4.13 Lecture de tickets
+
+- Photo, image ou PDF (3 pages au plus) d'un ticket, d'une facture ou d'un devis, lu **sur l'appareil** : ML Kit intégré sur Android, Apple Vision sur iOS, Tesseract.js servi par le site sur le web.
+- Pré-remplissage d'une opération à valider (magasin, montant, date, catégorie, alerte en cas de doublon). L'image n'est pas conservée. Voir [OCR_PLAN.md](OCR_PLAN.md).
+
+### 4.14 Réglages et confidentialité
+
+- Thème clair ou sombre et sept couleurs d'accent, marge de sécurité, code de verrouillage et biométrie, sauvegarde et transfert, page « Confidentialité » (aucun traceur, connexions réseau), mentions légales, **« Effacer toutes mes données »**.
+
+### 4.15 Écrans
+
+- Onglets : **Accueil**, **Opérations**, **Prévisions**, **Épargne**, avec au centre un bouton « Ajouter une opération ». Les réglages s'ouvrent depuis la barre du haut (ou le menu latéral sur grand écran).
+- Fenêtres : opération, solde, catégories, catégorie, abonnements, livret, taux, objectif, lecture de ticket, sauvegarde, envoi et réception d'un transfert, code de verrouillage, réglages, confidentialité, mentions légales.
 
 ## 5. Exigences non fonctionnelles
 
-| Domaine                   | Exigence                                                                                                                                                                                                                                                                        |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Confidentialité**       | Aucune collecte et aucun SDK d'analyse, de publicité ou de plantage. Pas de permission `INTERNET` en production ; seules la biométrie (verrouillage) et la caméra (transfert par QR code) sont autorisées. Les autres permissions sont bloquées. Voir [PRIVACY.md](PRIVACY.md). |
-| **Sécurité**              | Validation stricte de tout ce qui vient de l'extérieur (`sanitizeState`, `parseRatesFile`), imports limités à 20 Mo, CSP stricte sur le web, signature du fichier de taux. Voir [SECURITY.md](../SECURITY.md).                                                                  |
-| **Fiabilité des calculs** | Montants en **centimes entiers**. Cœur de calcul **pur** (`src/core`). Parité avec la version PHP au centime près sur 300 budgets aléatoires.                                                                                                                                   |
-| **Intégrité des données** | Écriture atomique avec conservation de la version précédente. Format versionné (`SCHEMA_VERSION`) avec migrations testées. Une version plus ancienne de l'appli refuse d'ouvrir des données plus récentes.                                                                      |
-| **Performances**          | 300 lignes récurrentes, 18 000 opérations sur 10 ans : environ 76 ms de calcul sous Node. Au-delà d'environ 50 000 opérations, passer à SQLite.                                                                                                                                 |
-| **Accessibilité**         | Rôles et libellés pour les lecteurs d'écran, zones tactiles d'au moins 44 px.                                                                                                                                                                                                   |
-| **Qualité**               | `npm run check` lance le typage, ESLint, 84 tests Jest et le contrôle de fraîcheur des taux. La CI échoue chaque lundi si les taux sont périmés.                                                                                                                                |
+| Domaine                   | Exigence                                                                                                                                                                                                                                                                                                                                                |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Confidentialité**       | Aucune collecte et aucun SDK d'analyse, de publicité ou de plantage. Pas de permission `INTERNET` en production ; seules la biométrie (verrouillage) et la caméra (transfert par QR code, photo de tickets) sont autorisées. Les autres permissions sont bloquées. Voir [PRIVACY_POLICY.md](PRIVACY_POLICY.md) et [NETWORK_AUDIT.md](NETWORK_AUDIT.md). |
+| **Sécurité**              | Validation stricte de tout ce qui vient de l'extérieur (`sanitizeState`, `parseRatesFile`), imports limités à 20 Mo, CSP stricte sur le web (`connect-src 'none'`).                                                                                                                                                                                     |
+| **Fiabilité des calculs** | Montants en **centimes entiers**. Cœur de calcul **pur** (`src/features/*/domain`). Parité avec la version PHP au centime près sur 300 budgets aléatoires.                                                                                                                                                                                              |
+| **Intégrité des données** | Écritures transactionnelles (SQLite, IndexedDB) et trois copies saines conservées pour la récupération. Format versionné (`SCHEMA_VERSION`) avec migrations testées. Une version plus ancienne de l'appli refuse d'ouvrir des données plus récentes.                                                                                                    |
+| **Performances**          | 300 lignes récurrentes, 18 000 opérations sur 10 ans : environ 76 ms de calcul sous Node (mesure de la première rédaction, non refaite depuis). Seuls les éléments modifiés sont réécrits à chaque enregistrement.                                                                                                                                      |
+| **Accessibilité**         | Rôles et libellés pour les lecteurs d'écran, zones tactiles d'au moins 44 px.                                                                                                                                                                                                                                                                           |
+| **Qualité**               | `npm run check` lance le typage, ESLint, les tests Jest et le contrôle de fraîcheur des taux ; la CI vérifie aussi le formatage et `expo-doctor`. La CI échoue chaque lundi si les taux sont périmés.                                                                                                                                                   |
 
 ## 6. Architecture technique
 
 ```
-src/app (écrans Expo Router) → src/state (état, persistance, taux) → src/core (calculs purs)
-                     src/ui, src/screens          src/storage (fichier natif / IndexedDB), src/platform
+app/ (routes Expo Router) → src/features/*/screens → src/services/store (état, commit) → src/features/*/domain (calculs purs)
+                                                     src/services/storage (SQLite / IndexedDB), secure, files, preferences
 ```
 
 - **Données stockées** : lignes récurrentes, opérations, catégories, livrets, objectifs, coches de statut (opérations comprises dans le solde ou passées depuis), réglages.
-- **Persistance** : sur mobile, `Documents/moni/state.json` (avec `state.prev.json`). Sur le web, IndexedDB. Enregistrement 300 ms après une modification, et forcé quand l'appli passe en arrière-plan.
+- **Persistance** : sur mobile, base SQLite `moni.db` dans l'espace privé de l'appli. Sur le web, IndexedDB. Toujours via l'interface `BudgetRepository`. Enregistrement 300 ms après une modification, et forcé quand l'appli passe en arrière-plan.
 - **Modification de l'état** : uniquement par `commit(fn)` avec une fonction pure. C'est ce qui permet l'annulation, les tests et une future synchronisation.
-- **Déploiement web** : site statique servi par nginx, un dossier par version et un lien symbolique, ce qui permet de revenir instantanément à la version précédente. Voir [DEPLOYMENT.md](DEPLOYMENT.md).
-- Détails : [ARCHITECTURE.md](ARCHITECTURE.md).
+- **Déploiement web** : site statique servi par nginx, un dossier par version et un lien symbolique, ce qui permet de revenir instantanément à la version précédente. Voir [deployment.md](deployment.md).
 
 ## 7. Contraintes légales et publication
 
-- À rédiger ou valider : mentions légales (LCEN), politique de confidentialité (projet dans [PRIVACY.md](PRIVACY.md)), déclarations Google Play « Data safety » et Apple « Data Not Collected ».
-- **Licence non choisie.** L'audit recommande l'AGPL-3.0, avec la MPL-2.0 comme alternative.
+- À faire valider par un professionnel : mentions légales et conditions d'utilisation ([LEGAL_NOTICE.md](LEGAL_NOTICE.md)), politique de confidentialité ([PRIVACY_POLICY.md](PRIVACY_POLICY.md)), déclarations Google Play « Data safety » et Apple « Data Not Collected ».
+- **Licence** : PolyForm Noncommercial 1.0.0, retenue le 06/11/2026 ([LICENSE](../LICENSE)). Le code est « source disponible », pas open source au sens de l'OSI.
 - **Identifiant `fr.moni.app` provisoire.** Il ne pourra plus changer après la publication.
 - Recherche d'antériorité sur la marque « Moni ».
 - Google Play, compte personnel : test fermé avec 12 testeurs pendant 14 jours avant la production.
-- Détails : [LEGAL.md](LEGAL.md), [STORES.md](STORES.md).
 
 ## 8. Coûts estimés
 
-Environ **15 à 80 €/an** pour le web et Android, environ **110 à 200 €/an** avec iOS. Le vrai coût est la maintenance, estimée à 4 à 8 h par mois (taux deux fois par an, mises à jour d'Expo, dépendances). **Aucun modèle économique n'est retenu** : dons, subventions ou appli payante restent à décider. Voir [COSTS.md](COSTS.md).
+Environ **15 à 80 €/an** pour le web et Android, environ **110 à 200 €/an** avec iOS. Le vrai coût est la maintenance, estimée à 4 à 8 h par mois (taux deux fois par an, mises à jour d'Expo, dépendances). **Aucun modèle économique n'est retenu** : dons, subventions ou appli payante restent à décider.
 
-## 9. Avancement
+## 9. Avancement (au 09/12/2026, version 1.5.0)
 
-| Plateforme   | État                                                                                    |
-| ------------ | --------------------------------------------------------------------------------------- |
-| Web          | Fonctionnelle, compilée et testée dans un navigateur. **Non déployée.**                 |
-| Android      | APK de release compilé, mais signé avec la clé de debug. **Non testé sur un appareil.** |
-| iOS          | Le code JavaScript compile. **La compilation native demande un Mac ou EAS.**            |
-| PHP (legacy) | Correctifs de sécurité prêts. **Non déployés.**                                         |
+| Plateforme   | État                                                                                                                        |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| Web          | **Déployée** sur https://moni.ydeloustal.fr à chaque version (voir [deployment.md](deployment.md)).                         |
+| Android      | Builds de production (`.aab` et `.apk`) lancés sur EAS à chaque version. La soumission à Google Play n'est pas automatisée. |
+| iOS          | **Aucun build automatisé** : la CI ne construit que pour Android.                                                           |
+| PHP (legacy) | Hors de ce dépôt.                                                                                                           |
 
 **Restent à faire, par ordre de priorité :**
 
-1. Tests sur de vrais téléphones Android et iOS (stockage, partage de fichiers, durée du chiffrement Argon2id, TalkBack et VoiceOver).
+1. Tests sur de vrais téléphones Android et iOS (stockage, partage de fichiers, durée du chiffrement Argon2id, lecture de tickets, TalkBack et VoiceOver).
 2. Vérifier l'export et l'import de fichiers depuis l'interface. La logique est testée, mais pas les boîtes de dialogue.
 3. Sélecteur de date natif (pour l'instant, saisie au format JJ/MM/AAAA).
-4. Verrouillage facultatif de l'appli par code ou biométrie.
-5. Import de relevés bancaires CSV ou OFX, sans connexion à la banque.
-6. Rappels par notifications locales (sauvegarde, révision des taux).
-7. Plus tard, et seulement si la demande existe : catalogue communautaire des livrets bancaires, synchronisation chiffrée de bout en bout auto-hébergeable, traductions.
+4. Import de relevés bancaires CSV ou OFX, sans connexion à la banque.
+5. Rappels par notifications locales (sauvegarde, révision des taux).
+6. Plus tard, et seulement si la demande existe : catalogue communautaire des livrets bancaires, synchronisation chiffrée de bout en bout auto-hébergeable, traductions.
 
 ## 10. Décisions en attente (porteur de projet)
 
-- Licence du code.
-- Identifiant d'application définitif et nom de domaine.
+- Identifiant d'application définitif (`fr.moni.app`).
 - Modèle de financement.
-- Déploiement sur le VPS (version web et correctifs PHP).
+- Déploiement des correctifs de la version PHP (hors de ce dépôt).
 - Publication sur les stores.
 - Relecture juridique (mentions légales, confidentialité, repères, chiffrement, marque).
