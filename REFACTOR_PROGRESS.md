@@ -1,0 +1,140 @@
+# Refonte « simplification » de Moni : suivi d'avancement
+
+Branche : `refonte/simplification`, partie de `origin/main` (`8160959`, v1.6.1), le 14/12/2026.
+Ce fichier permet de reprendre le travail sans refaire l'audit. Il est mis à jour à chaque étape.
+
+## État des phases
+
+| Phase | État |
+| --- | --- |
+| 0. Préparation (branche, sauvegarde du travail non commité) | Fait : commit `7f7b119` (PIN plus rapide, trouvé non commité) |
+| 1. Audit | Fait (ci-dessous) |
+| 2. Architecture cible | Fait (ci-dessous) |
+| 3. Planification et répartition | Fait (ci-dessous) |
+| 4. Développement | En cours : agents A (UX/PIN) et B (comptes/synchro) en parallèle |
+| 5. Intégration | À faire |
+| 6. Contrôle qualité (agent `moni-qa-reviewer`) | À faire |
+| 7. Finalisation (docs, bilan) | À faire |
+
+## 1. Audit
+
+### À conserver
+
+- **Mode sans compte** : données locales (SQLite / IndexedDB via `BudgetRepository`), sauvegardes chiffrées `.moni`,
+  transfert direct par QR (`src/features/transfer`), sans serveur. Sain, à garder tel quel.
+- **Chiffrement de bout en bout de la synchro (format 1)** : `src/features/sync/domain/crypto` (HPKE, AES-256-GCM,
+  journal signé des appareils, époques, enveloppes de clé, code de secours). Primitives éprouvées (@noble), vecteurs
+  de test. Le serveur ne voit que des objets chiffrés et vérifie les signatures (`server/sync-core`).
+- **Fusion à trois voies** (`src/features/sync/domain/merge.ts`) : par entité, pas un simple « le dernier gagne ».
+- **Backend Supabase** (Paris) : schéma `sync` fermé à l'API (RLS, aucun droit `anon`/`authenticated`),
+  Edge Function `sync`, transactions avec verrou sur la tête.
+- **Isolation du réseau** : `src/services/backend` seul point réseau, lint + test de frontières.
+
+### Problèmes identifiés
+
+| # | Problème | Gravité | Décision |
+| --- | --- | --- | --- |
+| P1 | 2FA (TOTP) **obligatoire** : l'Edge Function refuse tout jeton non `aal2` | UX élevée | Rendre facultative (§2.2) |
+| P2 | Ajout d'un appareil = QR depuis un autre appareil **ou** code de secours : complexe | UX élevée | Connexion = appareil ajouté (§2.3) |
+| P3 | Pas de liste des appareils ni de **révocation** ; pas de rotation de clé côté client | Sécurité élevée | Implémenter (§2.4) |
+| P4 | Bouton « Synchroniser maintenant » ; pas de récupération périodique des modifications des autres appareils, pas de reprise sur erreur, pas d'indicateur d'état | UX/fiabilité élevée | Moteur de synchro automatique (§2.5) |
+| P5 | Web : le PIN est redemandé **à chaque actualisation** (état de déverrouillage en mémoire seulement) ; PIN imposé au premier lancement | UX élevée | Verrouillage facultatif + persistance par onglet (§2.6) |
+| P6 | Web : page Réglages (et autres pages) ouverte directement = **pas de bouton retour** vers le tableau de bord | UX élevée | Retour systématique (§2.7) |
+| P7 | Déconnexion : les clés de l'appareil restent liées à l'ancien compte ; reconnexion avec un autre compte = état incohérent | Fiabilité moyenne | Lier l'état de synchro à l'utilisateur, l'oublier si l'utilisateur change |
+| P8 | Récupération par code de secours sans délai ni alerte (SYNC_PROTOCOLE § 9.3) | Sécurité moyenne | Alerte dans la liste des appareils (nouvel appareil visible) ; délai documenté comme limite |
+| P9 | Edge Function connectée avec le rôle `postgres` | Sécurité moyenne | Documenté (action manuelle : rôle dédié) |
+| P10 | Le service worker garde l'ancienne version jusqu'à fermeture de tous les onglets | UX moyenne | Proposer « Nouvelle version disponible » (agent A) |
+
+### Risques pour les données existantes
+
+- Les comptes de bêta existants (TOTP imposé, données fictives) doivent continuer à fonctionner : migration douce,
+  aucune suppression. Les budgets locaux ne sont jamais effacés par la refonte.
+- Toute migration SQL doit être additive (colonnes/tables nouvelles), donc réversible par un simple `drop`.
+
+## 2. Architecture cible
+
+### 2.1 Principe
+
+Deux modes indépendants sur une base commune (`BudgetRepository`, budget local toujours source de vérité sur
+l'appareil) :
+- **Mode A (sans compte)** : inchangé, plus le transfert QR conservé et accessible même connecté.
+- **Mode B (avec compte)** : connexion classique ; la synchro chiffrée s'active et tourne seule.
+
+### 2.2 2FA facultative
+
+- Nouveaux comptes : pas de TOTP. Paramètres → Sécurité : activer / désactiver.
+- Serveur : exige `aal2` **seulement si l'utilisateur a un facteur TOTP vérifié** (lu via l'API admin, petit cache).
+- **Codes de récupération 2FA** : 10 codes générés à l'activation, stockés hachés (SHA-256, codes à haute entropie)
+  dans une table additive ; un code utilisé retire le facteur TOTP (perte du téléphone) et prévient l'utilisateur.
+- Migration : les comptes existants gardent leur TOTP (on ne retire jamais une protection en place) ; l'écran
+  Sécurité leur indique qu'ils peuvent la désactiver.
+
+### 2.3 Ajout automatique d'un appareil (comptes e-mail + mot de passe)
+
+Modèle « clé de compte scellée par le mot de passe » (même famille que Bitwarden / 1Password, sans cryptographie
+maison) :
+- Du mot de passe, l'appareil dérive avec **scrypt** (sel = e-mail normalisé + constante Moni) deux secrets
+  indépendants par HKDF : `authSecret` (envoyé à Supabase **à la place du mot de passe**, que le serveur ne voit
+  donc jamais) et `wrapKey` (ne quitte jamais l'appareil).
+- La **clé de secours** du compte (`RK`, 32 octets, celle du code de secours) est chiffrée par `wrapKey`
+  (AES-256-GCM, données associées = identifiant du compte) et ce bloc opaque est stocké sur le serveur.
+- Nouvel appareil : connexion → récupération du bloc → `RK` déchiffrée en mémoire → le parcours de récupération déjà
+  testé (`RECOVERY_ADD_DEVICE` signé par la clé de secours) ajoute l'appareil → synchro. Aucun QR, aucun code.
+- Changement de mot de passe (connecté) : le bloc est re-scellé avec le nouveau mot de passe.
+- Mot de passe oublié : le bloc devient illisible (le serveur ne peut rien déchiffrer) → l'appareil déjà connecté
+  le re-scelle, ou le code de secours sert une fois.
+- Comptes Google (pas de mot de passe) : nouvel appareil = approbation depuis un appareil déjà connecté (demande
+  relayée par le serveur, **code de vérification à 6 chiffres identique sur les deux écrans**) ou code de secours.
+- Migration des comptes existants : à la connexion, essai avec `authSecret`, sinon avec l'ancien mot de passe puis
+  bascule vers `authSecret` ; si l'appareil est déjà lié, rotation de la clé de secours et scellement.
+
+### 2.4 Appareils : liste, déconnexion, révocation
+
+- Paramètres → Sécurité → Appareils : liste issue du journal signé (date d'ajout, « cet appareil », mode d'ajout).
+- Révocation : `REVOKE_DEVICE` + `ROTATE_EPOCH` (nouvelle clé de données remise aux seuls appareils restants et
+  à la clé de secours). L'appareil révoqué perd ses sessions immédiatement et ne peut plus lire les versions
+  futures. Limite documentée : ce qu'il a déjà téléchargé reste sur lui.
+- Déconnexion : session Supabase fermée, état de synchro de l'appareil oublié ; le budget local reste (mode A).
+
+### 2.5 Synchronisation automatique
+
+- Déclencheurs : démarrage, retour au premier plan, quelques secondes après une modification, relevé périodique
+  (≈ 60 s au premier plan), retour du réseau ; une seule synchro à la fois, file d'attente.
+- Erreurs réseau : reprise avec attente exponentielle plafonnée ; les modifications restent locales en attendant.
+- Conflits : fusion à trois voies par entité (déjà en place) ; stratégie par type documentée ; aucun écrasement
+  aveugle.
+- Indicateur discret : « à jour », « en attente (hors ligne) », « problème » ; plus de bouton obligatoire.
+
+### 2.6 Verrouillage (PIN)
+
+- Facultatif : plus imposé au premier lancement ; activable dans Paramètres → Sécurité. Les PIN existants restent.
+- Verrouillage automatique configurable (immédiat, 1, 5, 15 min, 1 h) et bouton « Verrouiller maintenant ».
+- Web : l'état « déverrouillé » est gardé dans `sessionStorage` (propre à l'onglet, effacé à sa fermeture) avec son
+  échéance : une actualisation ne redemande plus le code. Limite honnête : sur le Web, les données locales ne sont
+  pas chiffrées au repos ; le code protège l'accès à l'interface, pas contre qui lit le profil du navigateur.
+
+### 2.7 Navigation
+
+- Toute page secondaire a un retour ; si l'historique est vide (lien direct, actualisation), le retour mène au
+  tableau de bord. Accès direct à l'accueil depuis les Réglages. Paramètres regroupés (Sécurité, Compte, Données,
+  Informations).
+
+## 3. Répartition (agents)
+
+| Agent | Périmètre (fichiers) | Interdit |
+| --- | --- | --- |
+| A — UX/PIN/navigation | `app/_layout.tsx`, `app/(tabs)/**`, `src/features/lock/**`, `src/features/settings/**`, `src/components/**`, `scripts/build-pwa.mjs`, `src/services/pwa/**` | comptes, synchro, serveur |
+| B — Comptes/sécurité/synchro | `src/features/account/**`, `src/features/sync/**`, `src/services/backend/**`, `server/**`, `supabase/**`, `app/moni-account.tsx`, `app/security.tsx` (nouveau) | fichiers de A |
+| QA — `moni-qa-reviewer` | lecture seule, tests | toute modification |
+
+Contrats entre A et B :
+- `LockSettings` reste exporté par `@/features/lock/components/LockSettings`, sans prop obligatoire (B l'affiche dans
+  la page Sécurité).
+- B crée la route `app/security.tsx` ; A l'ajoute aux pages de `_layout.tsx` (titre « Sécurité ») et y mène depuis
+  les Réglages.
+- `useAccountAutoSync(ready: boolean)` garde sa signature ; B exporte `SyncIndicator`
+  (`@/features/account/components/SyncIndicator`), placé à l'intégration.
+
+## 4. Journal
+
+- 14/12/2026 : branche créée, commit `7f7b119`, audit et architecture rédigés, agents A et B lancés.
