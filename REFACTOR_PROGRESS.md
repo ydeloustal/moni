@@ -137,4 +137,10 @@ Contrats entre A et B :
 
 ## 4. Journal
 
-- 14/12/2026 : branche créée, commit `7f7b119`, audit et architecture rédigés, agents A et B lancés.
+- 14/12/2026 : branche créée, commit `7f7b119`, audit et architecture rédigés, agents A, B1 (auth/appareils) et
+  B2 (moteur de synchro) lancés en parallèle (worktrees).
+- Agent B2 terminé et intégré (`d71eabc`) : moteur `src/features/account/sync/*` (déclencheurs, file unique, backoff
+  5 s→5 min, états), `SyncIndicator`, `docs/SYNC_CONFLITS.md`, correctif de fusion (catégorie de remplacement).
+  428 tests OK. Points remontés : course dans `syncNow` (lecture puis `replaceAll` après le réseau) → transmis à B1 ;
+  à brancher à l'intégration : `requestAccountSync()`/`restartAccountSync()` dans les écrans, placer `SyncIndicator`,
+  vérifier qu'un `replaceAll` issu de la synchro ne relance pas une synchro inutile.
