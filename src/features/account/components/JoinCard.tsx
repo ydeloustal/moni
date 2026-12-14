@@ -98,7 +98,12 @@ export function JoinCard({
   }, [mode, run, onJoined]);
 
   const back = () => {
-    if (mode === 'request') void cancelDeviceRequest();
+    if (mode === 'request') {
+      // Approved meanwhile: this device is already in the account, so it finishes joining.
+      void cancelDeviceRequest()
+        .then(result => result === 'paired' && onJoined({}))
+        .catch(() => undefined);
+    }
     setShown(null);
     setMode('choose');
   };

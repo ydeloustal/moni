@@ -8,6 +8,7 @@ import { currentStep } from '../../services/authService';
 import { syncNow } from '../../services/syncService';
 import { useAccountAutoSync } from '../../useAccountAutoSync';
 import { accountSyncState, requestAccountSync } from '../accountSync';
+import { markAppliedBySync } from '../syncOrigin';
 
 jest.mock('@/services/backend/config', () => ({ accountsEnabled: true, backendConfig: {} }));
 const authListeners: ((event: string) => void)[] = [];
@@ -37,12 +38,17 @@ jest.mock('@/services/store/instance', () => {
         snapshot = { state: { n: snapshot.state.n + 1 } };
         listeners.forEach(l => l());
       },
+      /** What the sync's replaceAll does: the state becomes `next` and the listeners are told. */
+      replace: (next: { n: number }) => {
+        snapshot = { state: next };
+        listeners.forEach(l => l());
+      },
     },
   };
 });
-const { budgetStore } = jest.requireMock<{ budgetStore: { change: () => void } }>(
-  '@/services/store/instance',
-);
+const { budgetStore } = jest.requireMock<{
+  budgetStore: { change: () => void; replace: (next: { n: number }) => void };
+}>('@/services/store/instance');
 
 const step = currentStep as jest.Mock;
 const sync = syncNow as jest.Mock;
@@ -101,6 +107,30 @@ describe('useAccountAutoSync', () => {
     budgetStore.change();
     await advance(10 * 60_000);
     expect(sync).toHaveBeenCalledTimes(4);
+  });
+
+  it('a budget written by the sync itself (download) does not start another sync', async () => {
+    sync.mockImplementation(async () => {
+      // Like syncNow after a download: the merged budget is marked, then replaces the local one.
+      const next = { n: 100 };
+      markAppliedBySync(next);
+      budgetStore.replace(next);
+      return { conflicts: 0, downloaded: true, uploaded: false };
+    });
+    const { unmount } = await renderHook(() => useAccountAutoSync(true));
+    await advance(0);
+    expect(accountSyncState.getSnapshot().kind).toBe('synced');
+    // Until the periodic check (60 s): that single sync, no "pending" left by its own write.
+    await advance(59_000);
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(accountSyncState.getSnapshot().kind).toBe('synced');
+    // A real change made by the user still syncs.
+    sync.mockResolvedValue({ conflicts: 0, downloaded: false, uploaded: true });
+    const calls = sync.mock.calls.length;
+    budgetStore.change();
+    await advance(3_000);
+    expect(sync).toHaveBeenCalledTimes(calls + 1);
+    await unmount();
   });
 
   it('goes idle at sign-out without sending anything', async () => {

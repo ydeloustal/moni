@@ -13,6 +13,7 @@ import { currentStep } from './services/authService';
 import { syncNow } from './services/syncService';
 import { accountSyncState, attachAccountSyncEngine } from './sync/accountSync';
 import { createSyncEngine } from './sync/syncEngine';
+import { isAppliedBySync } from './sync/syncOrigin';
 
 const isSignedIn = async () => (await currentStep()).kind === 'signed-in';
 
@@ -64,6 +65,8 @@ export function useAccountAutoSync(ready: boolean) {
       const { state } = budgetStore.getSnapshot();
       if (state === lastState) return;
       lastState = state;
+      // Written by the sync itself (server's changes merged in): nothing new to send.
+      if (isAppliedBySync(state)) return;
       engine.notifyChange();
     });
     const appState = AppState.addEventListener('change', s => engine.setForeground(s === 'active'));

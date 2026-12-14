@@ -43,7 +43,11 @@ export function MoniAccountScreen() {
         }
       />
     );
-  } else content = <SyncPanel email={step.email} onStep={setStep} />;
+  } else {
+    content = (
+      <SyncPanel email={step.email} passwordAccount={step.passwordAccount} onStep={setStep} />
+    );
+  }
 
   return <Screen>{content}</Screen>;
 }

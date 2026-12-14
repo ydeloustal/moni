@@ -7,11 +7,13 @@
  * - devices (list, revocation), recovery code renewal, password change, sign-out.
  *
  * The sync state belongs to one Moni user: signing out forgets it (the budget stays on the device), and a
- * state left by another user is never used.
+ * state left by another user is never used. The local budget has an owner too (deviceSyncStore): it never
+ * goes into an account without its owner, or the user's explicit choice (merge, replace, cancel).
  *
  * BETA: the encrypted format (format 1) is still a draft until its cryptographic review. Builds with
  * accounts are for the closed beta, with fictitious data only (docs/SYNC_PROTOTYPE.md).
  */
+import { emptyState } from '@/features/budget/domain/state';
 import { mergeStates } from '@/features/sync/domain/merge';
 import { encodeId, ROUTES } from '@/features/sync/domain/api';
 import {
@@ -27,16 +29,37 @@ import { SyncApiError } from '@/features/sync/services/apiClient';
 import { backendConfig } from '@/services/backend/config';
 import { supabase } from '@/services/backend/supabase';
 import { deleteAccountOnServer, syncTransport } from '@/services/backend/syncTransport';
+import type { SyncStore } from '@/features/sync/services/syncStore';
+import { saveSnapshot } from '@/services/storage/persistence';
 import { budgetStore, repository } from '@/services/store/instance';
 import type { BudgetState } from '@/types/domain';
 import { todayOf } from '@/utils/dates';
-import { signOut as closeSession, unlockWithPassword } from './authService';
+import { confirmPassword, signOut as closeSession, unlockWithPassword } from './authService';
 import { hasAccountSyncEngine, requestAccountSync } from '../sync/accountSync';
+import { markAppliedBySync } from '../sync/syncOrigin';
 import { deviceSyncStore } from './deviceSyncStore';
 import { passwordSession } from './passwordSession';
 
 const store = deviceSyncStore(repository);
 let client: SyncClient | null = null;
+
+/**
+ * The store as one sync client sees it. Closed when this device's sync state is forgotten: a client still
+ * running (a sign-out's `leave()` finishing in the background) can no longer read or write anything.
+ */
+let fence = { open: true };
+function fenced(gate: { open: boolean }): SyncStore {
+  return {
+    loadDevice: async () => (gate.open ? store.loadDevice() : null),
+    saveDevice: async device => {
+      if (gate.open) await store.saveDevice(device);
+    },
+    loadPending: async () => (gate.open ? store.loadPending() : null),
+    savePending: async pending => {
+      if (gate.open) await store.savePending(pending);
+    },
+  };
+}
 
 function sync(): SyncClient {
   if (client) return client;
@@ -44,7 +67,7 @@ function sync(): SyncClient {
   const random = (length: number) => crypto.getRandomValues(new Uint8Array(length));
   client = createSyncClient({
     transport: syncTransport,
-    store,
+    store: fenced(fence),
     serverId: backendConfig.syncServerId,
     random,
     now: Date.now,
@@ -103,15 +126,82 @@ export async function syncStatus(): Promise<SyncStatus> {
 
 /** Where the set-up after sign-in ended. `recoveryCode`: a new code, to show once. */
 export type SyncSetup =
-  | { kind: 'ready'; recoveryCode?: string }
+  | {
+      kind: 'ready';
+      recoveryCode?: string;
+      /** The budget of this device (used without an account until now) became the account's first version. */
+      notice?: 'local-budget-uploaded';
+    }
   /** The account exists on another device and this one could not join on its own. */
-  | { kind: 'needs-device'; passwordAccount: boolean; passwordKnown: boolean };
+  | { kind: 'needs-device'; passwordAccount: boolean; passwordKnown: boolean }
+  /**
+   * The budget on this device may not be this user's: nothing is sent before the user chooses.
+   * `other-user`: it belongs to another Moni user who used this device. `existing-account`: it was made
+   * without an account, and this user's account already has a budget.
+   */
+  | { kind: 'needs-choice'; reason: 'other-user' | 'existing-account'; accountExists: boolean };
+
+/**
+ * Answer to `needs-choice`. `merge`: this budget joins the account's (merged). `replace`: a safety copy of
+ * this budget is kept on the device (snapshot), then it is replaced by the account's. (Cancel = sign out.)
+ */
+export type BudgetChoice = 'merge' | 'replace';
+
+/** Nothing typed in: no operation, savings, goal, recurring rule nor mark. */
+export function isEmptyBudget(state: BudgetState): boolean {
+  return (
+    state.txs.length === 0 &&
+    state.rules.length === 0 &&
+    state.savings.length === 0 &&
+    state.goals.length === 0 &&
+    Object.keys(state.marks).length === 0 &&
+    Object.keys(state.paid).length === 0
+  );
+}
+
+async function localBudget(): Promise<BudgetState> {
+  await budgetStore.flush();
+  const state = budgetStore.getSnapshot().state;
+  if (!state) throw new Error('Budget not loaded.');
+  return state;
+}
+
+/**
+ * Whether the local budget may go into this user's account without asking (null) or not (the reason).
+ * Automatic: empty budget, budget already this user's, or budget made without an account while the user
+ * has no sync account yet (switching from no account to an account, the usual case).
+ */
+async function budgetQuestion(
+  userId: string,
+  accountExists: boolean,
+): Promise<'other-user' | 'existing-account' | null> {
+  if (isEmptyBudget(await localBudget())) return null;
+  const owner = await store.budgetOwner();
+  if (owner === userId) return null;
+  if (owner !== null) return 'other-user';
+  return accountExists ? 'existing-account' : null;
+}
+
+/**
+ * The next sync takes the account's budget as it is, instead of merging (choice "replace"). The local
+ * budget was also emptied, so that a restart before that sync still loses nothing of the account's.
+ */
+let adoptRemote = false;
+
+async function replaceLocalBudget(): Promise<void> {
+  const state = await localBudget();
+  // Safety copy first: the budget being replaced stays among the device's snapshots.
+  await saveSnapshot(repository, state);
+  adoptRemote = true;
+  await budgetStore.replaceAll(emptyState(todayOf()));
+}
 
 /**
  * Called once signed in (and again by the account screen): links this device without any action when it
- * can. Never asks anything; the account screen shows what is left to do.
+ * can. Asks only when the local budget may belong to someone else (`needs-choice`); `choice` is the
+ * user's answer. Never sends the budget before that.
  */
-export async function setUpSync(): Promise<SyncSetup> {
+export async function setUpSync(choice?: BudgetChoice): Promise<SyncSetup> {
   const user = await signedInUser();
   if (!user) throw new Error('Signed out.');
   await ensureOwner(user.id);
@@ -119,23 +209,38 @@ export async function setUpSync(): Promise<SyncSetup> {
   const passwordAccount = keys !== null || (await isPasswordAccount());
 
   if (await store.loadDevice()) {
+    await store.setBudgetOwner(user.id);
     // Email account: make sure a new device can join with the password (older account, reset password).
     const renewed = keys ? await sync().ensureRecoverySeal(keys.wrapKey) : null;
-    if (renewed) await syncAfterChange();
+    if (renewed) syncAfterChange();
     return renewed ? { kind: 'ready', recoveryCode: renewed.recoveryCode } : { kind: 'ready' };
   }
 
-  if ((await accountOnServer()) === null) {
+  const accountExists = (await accountOnServer()) !== null;
+  const ownerBefore = await store.budgetOwner();
+  if (choice === 'replace') await replaceLocalBudget();
+  else if (!choice) {
+    const reason = await budgetQuestion(user.id, accountExists);
+    if (reason) return { kind: 'needs-choice', reason, accountExists };
+  }
+  // From here the local budget is this user's (theirs already, empty, or by their choice).
+  await store.setBudgetOwner(user.id);
+
+  if (!accountExists) {
     // First device: the local budget becomes version 1 (nothing is lost).
-    await budgetStore.flush();
-    const state = budgetStore.getSnapshot().state;
-    if (!state) throw new Error('Budget not loaded.');
+    const state = await localBudget();
     try {
       const { recoveryCode } = await sync().createAccount(
         state,
         keys ? { sealWith: keys.wrapKey } : {},
       );
-      return { kind: 'ready', recoveryCode };
+      adoptRemote = false;
+      const uploaded = ownerBefore === null && !choice && !isEmptyBudget(state);
+      return {
+        kind: 'ready',
+        recoveryCode,
+        ...(uploaded ? { notice: 'local-budget-uploaded' as const } : {}),
+      };
     } catch (error) {
       // Another device of the same user created the account meanwhile: join it instead.
       if (!(error instanceof SyncApiError && error.status === 409)) throw error;
@@ -143,10 +248,21 @@ export async function setUpSync(): Promise<SyncSetup> {
   }
 
   if (keys && (await sync().joinWithPassword(keys.wrapKey)) === 'joined') {
-    await syncAfterChange();
+    syncAfterChange();
     return { kind: 'ready' };
   }
   return { kind: 'needs-device', passwordAccount, passwordKnown: keys !== null };
+}
+
+/**
+ * Before any other way of joining (recovery code, request, QR): the local budget must be this user's,
+ * which setUpSync settles (automatically or by the user's choice). Never merges someone else's budget.
+ */
+async function assertBudgetSettled(userId: string): Promise<void> {
+  if (isEmptyBudget(await localBudget())) return;
+  if ((await store.budgetOwner()) !== userId) {
+    throw new Error('The local budget has not been settled for this user (setUpSync).');
+  }
 }
 
 async function isPasswordAccount(): Promise<boolean> {
@@ -158,12 +274,12 @@ async function isPasswordAccount(): Promise<boolean> {
 
 /** After joining another way: seals the recovery key for the password when it is known. */
 async function afterJoin(): Promise<{ recoveryCode?: string }> {
-  await syncAfterChange();
+  syncAfterChange();
   const user = await signedInUser();
   const keys = user ? passwordSession.keysFor(user.email) : null;
   if (!keys) return {};
   const renewed = await sync().ensureRecoverySeal(keys.wrapKey);
-  if (renewed) await syncAfterChange();
+  if (renewed) syncAfterChange();
   return renewed ? { recoveryCode: renewed.recoveryCode } : {};
 }
 
@@ -179,10 +295,12 @@ export async function enableSync(): Promise<{ recoveryCode: string }> {
 /** New device with the recovery code; the password, when known, seals it again for the next devices. */
 export async function restoreWithCode(code: string): Promise<{ recoveryCode?: string }> {
   const user = await signedInUser();
-  if (user) await ensureOwner(user.id);
-  const keys = user ? passwordSession.keysFor(user.email) : null;
+  if (!user) throw new Error('Signed out.');
+  await ensureOwner(user.id);
+  await assertBudgetSettled(user.id);
+  const keys = passwordSession.keysFor(user.email);
   await sync().restoreWithRecoveryCode(code, keys ? { sealWith: keys.wrapKey } : {});
-  await syncAfterChange();
+  syncAfterChange();
   return {};
 }
 
@@ -192,8 +310,9 @@ export async function joinWithPassword(): Promise<'joined' | 'not-possible'> {
   const keys = user ? passwordSession.keysFor(user.email) : null;
   if (!user || !keys) return 'not-possible';
   await ensureOwner(user.id);
+  await assertBudgetSettled(user.id);
   if ((await sync().joinWithPassword(keys.wrapKey)) !== 'joined') return 'not-possible';
-  await syncAfterChange();
+  syncAfterChange();
   return 'joined';
 }
 
@@ -201,7 +320,9 @@ export async function joinWithPassword(): Promise<'joined' | 'not-possible'> {
 
 export async function requestDevice(): Promise<void> {
   const user = await signedInUser();
-  if (user) await ensureOwner(user.id);
+  if (!user) throw new Error('Signed out.');
+  await ensureOwner(user.id);
+  await assertBudgetSettled(user.id);
   await sync().requestDevice();
 }
 
@@ -213,7 +334,12 @@ export async function checkDeviceRequest(): Promise<
   return { state: 'paired', ...(await afterJoin()) };
 }
 
-export const cancelDeviceRequest = () => sync().cancelDeviceRequest();
+/** 'paired': approved meanwhile, this device is already in the account (it keeps its keys). */
+export async function cancelDeviceRequest(): Promise<'cancelled' | 'paired'> {
+  const result = await sync().cancelDeviceRequest();
+  if (result === 'paired') await afterJoin();
+  return result;
+}
 
 /* ---------- device already in the account ---------- */
 
@@ -227,7 +353,13 @@ export const approveDeviceRequest = (id: string) => sync().approveDeviceRequest(
 export const declineDeviceRequest = (id: string) => sync().declineDeviceRequest(id);
 
 /** New device: the QR code to show to a device already in the account (advanced). */
-export const createPairingOffer = () => sync().createPairingOffer();
+export async function createPairingOffer(): Promise<string> {
+  const user = await signedInUser();
+  if (!user) throw new Error('Signed out.');
+  await ensureOwner(user.id);
+  await assertBudgetSettled(user.id);
+  return sync().createPairingOffer();
+}
 /** New device: "paired" once the other device approved. */
 export async function completePairing(): Promise<'paired' | 'waiting'> {
   const result = await sync().completePairing();
@@ -253,7 +385,7 @@ export async function listDevices(): Promise<DeviceInfo[]> {
 /** Revokes a device, then writes the budget with the new key at once. */
 export async function revokeDevice(deviceId: string): Promise<void> {
   await sync().revokeDevice(deviceId);
-  await syncAfterChange();
+  syncAfterChange();
 }
 
 /**
@@ -265,7 +397,7 @@ export async function renewRecoveryCode(password?: string): Promise<{ recoveryCo
   if (!user) throw new Error('Signed out.');
   const keys = password ? await unlockWithPassword(user.email, password) : null;
   const result = await sync().changeRecovery(keys ? { sealWith: keys.wrapKey } : {});
-  await syncAfterChange();
+  syncAfterChange();
   return result;
 }
 
@@ -279,7 +411,7 @@ export async function resealAfterPasswordChange(
 ): Promise<{ recoveryCode?: string }> {
   if (!(await store.loadDevice())) return {};
   const result = await sync().resealRecovery(oldWrapKey, newWrapKey);
-  if (result) await syncAfterChange();
+  if (result) syncAfterChange();
   return result ?? {};
 }
 
@@ -292,12 +424,14 @@ export interface SyncOutcome {
 let running: Promise<SyncOutcome | null> | null = null;
 
 /**
- * After an account change (device linked, revoked, recovery renewed): syncs through the automatic sync when it
- * runs, so that its state (SyncIndicator) stays right and two syncs never overlap; directly otherwise (tests).
+ * After an account change (device linked, revoked, recovery renewed): asks for a sync through the automatic
+ * sync when it runs (its state shows in SyncIndicator, two syncs never overlap), directly otherwise.
+ * Never awaited: the account action is done, even if a sync is slow or stuck (it has its own timeouts and
+ * retries).
  */
-async function syncAfterChange(): Promise<void> {
-  if (hasAccountSyncEngine()) await requestAccountSync();
-  else await syncNow().catch(() => null);
+function syncAfterChange(): void {
+  if (hasAccountSyncEngine()) void requestAccountSync();
+  else void syncNow().catch(() => null);
 }
 
 /**
@@ -317,15 +451,20 @@ export function syncNow(): Promise<SyncOutcome | null> {
       await ensureOwner(user.id);
       if (!(await store.loadDevice())) return null;
       await budgetStore.flush();
-      const local: BudgetState | null = budgetStore.getSnapshot().state;
+      // "Replace" chosen at set-up: the account's budget is taken as it is.
+      const adopting = adoptRemote;
+      const local: BudgetState | null = adopting ? null : budgetStore.getSnapshot().state;
       const result = await sync().sync(local, todayOf());
+      if (adopting) adoptRemote = false;
       await budgetStore.flush();
       const current = budgetStore.getSnapshot().state;
       let next = result.state;
-      if (current && current !== local) {
+      if (!adopting && current && current !== local) {
         next = mergeStates(local, current, result.state, { prefer: 'local' }).state;
       }
       if (JSON.stringify(next) !== JSON.stringify(current)) {
+        // Not a user change: the automatic sync must not start again because of it.
+        markAppliedBySync(next);
         await budgetStore.replaceAll(next);
       }
       return {
@@ -340,16 +479,36 @@ export function syncNow(): Promise<SyncOutcome | null> {
   return running;
 }
 
-/** Deletes the account and all its sync data on the server, then this device's keys. Irreversible. */
-export async function deleteAccount(): Promise<void> {
+/**
+ * Deletes the account and all its sync data on the server, then this device's keys. Irreversible.
+ * Email accounts give their password again (checked through authSecret) before anything is deleted.
+ */
+export async function deleteAccount(password?: string): Promise<void> {
+  if (await isPasswordAccount()) {
+    if (!password) throw new Error('Password required to delete an email account.');
+    await confirmPassword(password);
+  }
   await deleteAccountOnServer();
   await forgetThisDevice();
 }
 
 /** Forgets the link on this device only (after a revocation, or before signing in as someone else). */
 export async function forgetThisDevice(): Promise<void> {
-  await store.forget();
+  // The running client can no longer write: nothing comes back after the forget (F2).
+  fence.open = false;
+  fence = { open: true };
   client = null;
+  adoptRemote = false;
+  await store.forget();
+}
+
+/** True when this device is the only active one of the account (signing out would leave none). */
+export async function isLastDevice(): Promise<boolean> {
+  if (!(await store.loadDevice())) return false;
+  const devices = await sync()
+    .devices()
+    .catch(() => sync().devices({ offline: true }));
+  return devices.filter(d => d.active).length <= 1;
 }
 
 const LEAVE_TIMEOUT_MS = 5000;

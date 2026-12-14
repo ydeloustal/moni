@@ -52,6 +52,7 @@ jest.mock('../services/syncService', () => ({
   approvePairing: jest.fn(),
   deleteAccount: jest.fn(),
   signOutAndForget: jest.fn(),
+  isLastDevice: jest.fn(),
 }));
 
 const mocked = <T,>(fn: T) => fn as unknown as jest.Mock;
@@ -173,6 +174,93 @@ describe('Moni account screen', () => {
     await fireEvent.press(await screen.findByTestId('account-sign-out'));
     await fireEvent.press(await screen.findByTestId('confirm-accept'));
     await waitFor(() => expect(sync.signOutAndForget).toHaveBeenCalled());
+    expect(await screen.findByLabelText('Adresse e-mail')).toBeTruthy();
+  });
+
+  it('asks what to do with another user’s budget, and sends nothing before the answer', async () => {
+    mocked(auth.currentStep).mockResolvedValue(signedIn);
+    mocked(sync.setUpSync)
+      .mockResolvedValueOnce({ kind: 'needs-choice', reason: 'other-user', accountExists: true })
+      .mockResolvedValue({ kind: 'ready' });
+    await renderWithProviders(<MoniAccountScreen />);
+    expect(await screen.findByText('Quel budget garder ?')).toBeTruthy();
+    expect(sync.setUpSync).toHaveBeenCalledTimes(1);
+    expect(sync.setUpSync).toHaveBeenLastCalledWith(undefined);
+    expect(
+      screen.getByRole('button', { name: 'Remplacer par le budget de mon compte' }),
+    ).toBeTruthy();
+
+    await fireEvent.press(screen.getByTestId('budget-choice-merge'));
+    await waitFor(() => expect(sync.setUpSync).toHaveBeenLastCalledWith('merge'));
+    expect(await screen.findByText('Synchronisation activée')).toBeTruthy();
+  });
+
+  it('"Remplacer" passes the choice; "Annuler" signs out without sending anything', async () => {
+    mocked(auth.currentStep).mockResolvedValue(signedIn);
+    mocked(sync.setUpSync).mockResolvedValue({
+      kind: 'needs-choice',
+      reason: 'existing-account',
+      accountExists: true,
+    });
+    mocked(sync.signOutAndForget).mockResolvedValue(undefined);
+    await renderWithProviders(<MoniAccountScreen />);
+    await fireEvent.press(await screen.findByTestId('budget-choice-replace'));
+    await waitFor(() => expect(sync.setUpSync).toHaveBeenLastCalledWith('replace'));
+
+    await fireEvent.press(await screen.findByTestId('budget-choice-cancel'));
+    await waitFor(() => expect(sync.signOutAndForget).toHaveBeenCalled());
+    expect(await screen.findByLabelText('Adresse e-mail')).toBeTruthy();
+    expect(sync.setUpSync).not.toHaveBeenCalledWith('merge');
+  });
+
+  it('tells when the budget of this device became the account’s first version', async () => {
+    mocked(auth.currentStep).mockResolvedValue(signedIn);
+    mocked(sync.setUpSync).mockResolvedValue({ kind: 'ready', notice: 'local-budget-uploaded' });
+    await renderWithProviders(<MoniAccountScreen />);
+    expect(
+      await screen.findByText('Le budget de cet appareil est maintenant celui de ton compte.'),
+    ).toBeTruthy();
+  });
+
+  it('warns before signing out the last device of a Google account', async () => {
+    mocked(auth.currentStep).mockResolvedValue({ ...signedIn, passwordAccount: false });
+    mocked(sync.setUpSync).mockResolvedValue({ kind: 'ready' });
+    mocked(sync.isLastDevice).mockResolvedValue(true);
+    mocked(sync.signOutAndForget).mockResolvedValue(undefined);
+    await renderWithProviders(<MoniAccountScreen />);
+    await fireEvent.press(await screen.findByTestId('account-sign-out'));
+    expect(await screen.findByText('Dernier appareil de ton compte')).toBeTruthy();
+    expect(screen.getByText(/récupérables qu’avec ton code de secours/)).toBeTruthy();
+    expect(screen.getByText(/perdues pour de bon/)).toBeTruthy();
+    await fireEvent.press(screen.getByRole('button', { name: 'Annuler' }));
+    expect(sync.signOutAndForget).not.toHaveBeenCalled();
+  });
+
+  it('keeps the usual sign-out message when other devices remain', async () => {
+    mocked(auth.currentStep).mockResolvedValue({ ...signedIn, passwordAccount: false });
+    mocked(sync.setUpSync).mockResolvedValue({ kind: 'ready' });
+    mocked(sync.isLastDevice).mockResolvedValue(false);
+    await renderWithProviders(<MoniAccountScreen />);
+    await fireEvent.press(await screen.findByTestId('account-sign-out'));
+    expect(await screen.findByText('Se déconnecter ?')).toBeTruthy();
+  });
+
+  it('asks the password again before deleting an email account', async () => {
+    mocked(auth.currentStep).mockResolvedValue(signedIn);
+    mocked(sync.setUpSync).mockResolvedValue({ kind: 'ready' });
+    mocked(sync.deleteAccount).mockResolvedValue(undefined);
+    mocked(sync.signOutAndForget).mockResolvedValue(undefined);
+    await renderWithProviders(<MoniAccountScreen />);
+    await fireEvent.press(await screen.findByTestId('account-delete'));
+    await fireEvent.press(await screen.findByTestId('confirm-accept'));
+    await fireEvent.press(await screen.findByTestId('confirm-accept'));
+    expect(sync.deleteAccount).not.toHaveBeenCalled();
+    await fireEvent.changeText(
+      await screen.findByLabelText('Mot de passe, pour confirmer la suppression'),
+      'Fictif-2026',
+    );
+    await fireEvent.press(screen.getByTestId('account-delete-confirm'));
+    await waitFor(() => expect(sync.deleteAccount).toHaveBeenCalledWith('Fictif-2026'));
     expect(await screen.findByLabelText('Adresse e-mail')).toBeTruthy();
   });
 });
