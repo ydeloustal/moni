@@ -1,22 +1,28 @@
-/** Native "Sign in with Google": returns Google's ID token, or null when the user cancelled. */
-import {
-  GoogleSignin,
-  isErrorWithCode,
-  isSuccessResponse,
-  statusCodes,
-} from '@react-native-google-signin/google-signin';
+/**
+ * Native "Sign in with Google": returns Google's ID token, or null when the user cancelled.
+ * The native module is loaded on first use only: the app starts even where it is missing (Expo Go,
+ * builds without accounts).
+ */
 import { backendConfig } from './config';
 
-let configured = false;
+type GoogleModule = typeof import('@react-native-google-signin/google-signin');
+
+let google: GoogleModule | null = null;
+
+function load(): GoogleModule {
+  if (!google) {
+    if (!backendConfig?.googleWebClientId) throw new Error('Google sign-in is not configured.');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    google = require('@react-native-google-signin/google-signin') as GoogleModule;
+    google.GoogleSignin.configure({ webClientId: backendConfig.googleWebClientId });
+  }
+  return google;
+}
 
 export const googleSignInAvailable = (): boolean => Boolean(backendConfig?.googleWebClientId);
 
 export async function googleIdToken(): Promise<string | null> {
-  if (!backendConfig?.googleWebClientId) throw new Error('Google sign-in is not configured.');
-  if (!configured) {
-    GoogleSignin.configure({ webClientId: backendConfig.googleWebClientId });
-    configured = true;
-  }
+  const { GoogleSignin, isErrorWithCode, isSuccessResponse, statusCodes } = load();
   try {
     await GoogleSignin.hasPlayServices();
     const response = await GoogleSignin.signIn();
@@ -30,5 +36,5 @@ export async function googleIdToken(): Promise<string | null> {
 
 /** Forgets the Google account chosen in the app, so the next sign-in asks again. */
 export async function googleSignOut(): Promise<void> {
-  if (configured) await GoogleSignin.signOut().catch(() => undefined);
+  if (google) await google.GoogleSignin.signOut().catch(() => undefined);
 }

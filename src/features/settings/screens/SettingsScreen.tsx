@@ -17,6 +17,7 @@ import {
   useConfirm,
   Pastille,
 } from '@/components';
+import { accountsEnabled } from '@/features/account/useAccountAutoSync';
 import { updateSettings } from '@/features/budget/domain/actions';
 import { LockSettings } from '@/features/lock/components/LockSettings';
 import { commit, useBudget } from '@/hooks/useBudget';
@@ -120,6 +121,16 @@ export function SettingsScreen() {
           </Card>
         </View>
         <View style={{ gap: space.lg }}>
+          {accountsEnabled ? (
+            <Card title="Compte Moni">
+              <ListRow
+                left={<Pastille icon="shield" color={c.accent} />}
+                title="Compte et synchronisation"
+                subtitle="Chiffrée de bout en bout entre tes appareils · bêta"
+                onPress={() => router.push('/moni-account')}
+              />
+            </Card>
+          ) : null}
           <Card title="Mes données">
             <ListRow
               left={<Pastille icon="download" color={c.accent} />}
@@ -182,7 +193,7 @@ export function SettingsScreen() {
         </View>
       </Grid>
       <AppText variant="caption" tone="muted" align="center">
-        {`Moni ${Constants.expoConfig?.version ?? ''} · ${Platform.OS === 'web' ? 'Web' : Platform.OS === 'ios' ? 'iOS' : 'Android'} · Données stockées uniquement sur cet appareil`}
+        {`Moni ${Constants.expoConfig?.version ?? ''} · ${Platform.OS === 'web' ? 'Web' : Platform.OS === 'ios' ? 'iOS' : 'Android'} · ${accountsEnabled ? 'Données chiffrées sur cet appareil' : 'Données stockées uniquement sur cet appareil'}`}
       </AppText>
     </Screen>
   );

@@ -283,22 +283,26 @@
         "sender_name": "Moni",
       },
 
-      // Uncomment to customize email template
-      // "template": {
-      //   "invite": {
-      //     "subject": "You have been invited",
-      //     "content_path": "./supabase/templates/invite.html"
-      //   }
-      // },
+      // Emails carry a 6-digit code typed in the app (no link to open).
+      "template": {
+        "confirmation": {
+          "subject": "Ton code Moni",
+          "content_path": "./supabase/templates/confirmation.html"
+        },
+        "recovery": {
+          "subject": "Ton code pour changer de mot de passe Moni",
+          "content_path": "./supabase/templates/recovery.html"
+        }
+      },
 
       // Uncomment to customize notification email template
-      // "notification": {
-      //   "password_changed": {
-      //     "enabled": true,
-      //     "subject": "Your password has been changed",
-      //     "content_path": "./supabase/templates/password_changed_notification.html"
-      //   }
-      // },
+      "notification": {
+        "password_changed": {
+          "enabled": true,
+          "subject": "Ton mot de passe Moni a changé",
+          "content_path": "./supabase/templates/password_changed.html"
+        }
+      },
     },
 
     "sms": {
