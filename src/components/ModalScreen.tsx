@@ -15,7 +15,8 @@ import { AppText } from './AppText';
 import { Icon } from './Icon';
 import type { InteractionState } from './pressable';
 
-export type FallbackRoute = '/' | '/operations' | '/savings' | '/settings' | '/security';
+export type FallbackRoute =
+  '/' | '/operations' | '/savings' | '/settings' | '/security' | '/categories';
 
 /**
  * Goes back, or to `fallback` when there is nothing to go back to (page opened directly from a link or after a

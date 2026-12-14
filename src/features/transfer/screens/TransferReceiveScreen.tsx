@@ -1,4 +1,3 @@
-import { router } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import {
   AppText,
@@ -6,6 +5,7 @@ import {
   Button,
   Card,
   closeModal,
+  goHome,
   ModalScreen,
   ProgressBar,
   TextField,
@@ -190,7 +190,7 @@ export function TransferReceiveScreen() {
             Cet appareil est maintenant une copie de l’autre. Pense à garder une sauvegarde
             chiffrée.
           </Banner>
-          <Button kind="primary" label="Aller à l’accueil" onPress={() => router.replace('/')} />
+          <Button kind="primary" label="Aller à l’accueil" onPress={goHome} />
         </>
       ) : null}
     </ModalScreen>

@@ -17,6 +17,7 @@ import {
   useConfirm,
   Pastille,
 } from '@/components';
+import { SyncIndicator } from '@/features/account/components/SyncIndicator';
 import { accountsEnabled } from '@/features/account/useAccountAutoSync';
 import { updateSettings } from '@/features/budget/domain/actions';
 import { autoLockLabel } from '@/features/lock/domain/pin';
@@ -107,6 +108,7 @@ export function SettingsScreen() {
                 subtitle="Chiffrée de bout en bout entre tes appareils · bêta"
                 onPress={() => router.push('/moni-account')}
               />
+              <SyncIndicator detailed />
             </Card>
           ) : null}
           <Card title="Mes données">

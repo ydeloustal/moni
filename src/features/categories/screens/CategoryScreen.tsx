@@ -29,7 +29,7 @@ export function CategoryScreen() {
   const others = state.categories.filter(x => x.id !== existing?.id);
   const [replacement, setReplacement] = useState(others[0]?.id ?? '');
   const [error, setError] = useState<string | null>(null);
-  const close = () => closeModal('/settings');
+  const close = () => closeModal('/categories');
 
   function save() {
     const trimmed = name.trim();
