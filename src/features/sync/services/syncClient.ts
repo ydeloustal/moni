@@ -1007,25 +1007,24 @@ export function createSyncClient(options: SyncClientOptions) {
 
     /**
      * New device: gives up its request. The server is told (the request closes on every device), then
-     * the keys are forgotten. If the request had been approved meanwhile, this device is already in the
-     * account: it keeps its keys rather than leaving a ghost device ('paired').
+     * the keys are forgotten. The server refuses (409) once a device of the account is adding this one
+     * ('approving') or has added it: this device then keeps its keys rather than leaving a ghost device,
+     * and joins ('paired') or waits for the addition to finish ('approving').
      */
-    async cancelDeviceRequest(): Promise<'cancelled' | 'paired'> {
+    async cancelDeviceRequest(): Promise<'cancelled' | 'paired' | 'approving'> {
       const pending = await store.loadPending();
       if (pending?.request) {
         try {
           await api.cancelDeviceRequest(pending.request.id);
         } catch (error) {
           const answer = pending.request.answer;
-          if (
-            error instanceof SyncApiError &&
-            error.status === 409 &&
-            answer &&
-            (await joinIfAdded(pending, answer).catch(() => 'not-added')) === 'paired'
-          ) {
-            return 'paired';
+          if (error instanceof SyncApiError && error.status === 409 && answer) {
+            if ((await joinIfAdded(pending, answer)) === 'paired') return 'paired';
+            const view = await api.deviceRequest(pending.request.id).catch(() => null);
+            if (view?.status === 'approving' || view?.status === 'approved') return 'approving';
           }
-          // Offline or already closed: it expires on its own.
+          // Offline, declined or expired: it closes on its own (an approval in between would show the
+          // device in the list, where it can be removed).
         }
       }
       await store.savePending(null);

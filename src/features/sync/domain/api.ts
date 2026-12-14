@@ -181,7 +181,8 @@ export interface DeviceRequestBody {
   commitment: string;
 }
 
-export type DeviceRequestStatus = 'pending' | 'approved' | 'declined';
+/** `approving`: a device of the account is adding the new device right now (it can no longer be cancelled). */
+export type DeviceRequestStatus = 'pending' | 'approving' | 'approved' | 'declined';
 
 /** What both sides see of a device request: everything is public, the security is in the 6-digit code. */
 export interface DeviceRequestView {

@@ -64,7 +64,12 @@ export interface DeviceRequestInfo {
 function deviceRequestOf(value: unknown): DeviceRequestInfo {
   if (!isObject(value)) throw new WireFormatError('device request');
   const status = value.status;
-  if (status !== 'pending' && status !== 'approved' && status !== 'declined') {
+  if (
+    status !== 'pending' &&
+    status !== 'approving' &&
+    status !== 'approved' &&
+    status !== 'declined'
+  ) {
     throw new WireFormatError('device request status');
   }
   const approver = value.approver;

@@ -97,12 +97,18 @@ export function JoinCard({
     };
   }, [mode, run, onJoined]);
 
-  const back = () => {
+  const back = async () => {
     if (mode === 'request') {
+      const result = await cancelDeviceRequest().catch(() => 'cancelled' as const);
       // Approved meanwhile: this device is already in the account, so it finishes joining.
-      void cancelDeviceRequest()
-        .then(result => result === 'paired' && onJoined({}))
-        .catch(() => undefined);
+      if (result === 'paired') {
+        onJoined({});
+        return;
+      }
+      if (result === 'approving') {
+        setError('Ton autre appareil est en train d’autoriser celui-ci : attends un instant.');
+        return;
+      }
     }
     setShown(null);
     setMode('choose');
@@ -222,7 +228,9 @@ export function JoinCard({
         ) : null}
 
         {error ? <Banner tone="bad" title={error} /> : null}
-        {mode !== 'choose' ? <Button kind="ghost" label="Retour" onPress={back} /> : null}
+        {mode !== 'choose' ? (
+          <Button kind="ghost" label="Retour" onPress={() => void back()} />
+        ) : null}
       </Stack>
     </Card>
   );

@@ -15,6 +15,7 @@ import { memorySyncStore, type SyncStore } from '@/features/sync/services/syncSt
 import type { SyncTransport } from '@/features/sync/services/transport';
 import type { BudgetState } from '@/types/domain';
 import { fictitiousBudget, fictitiousTx, FICTITIOUS_MARKER } from '../fictitiousBudget';
+import { createSyncHandler } from '../../sync-core/handler';
 import { memoryRepository } from '../../sync-core/memoryRepository';
 import { createDevSyncServer, storeContains, type DevSyncServer } from '../handler';
 
@@ -470,6 +471,84 @@ describe('device requests (6-digit code)', () => {
       );
     const answers = await Promise.all([cancel(), cancel()]);
     expect(answers.map(a => a.status).sort()).toEqual([200, 409]);
+  });
+
+  /** A server whose appendLog can be interrupted, to run another request right in the middle. */
+  function instrumented() {
+    const clock = Date.UTC(2026, 11, 14, 9);
+    const repository = memoryRepository();
+    const hooks: { beforeAppend?: () => Promise<void>; failAppend?: boolean } = {};
+    const appendLog = repository.appendLog.bind(repository);
+    repository.appendLog = async (...args) => {
+      await hooks.beforeAppend?.();
+      if (hooks.failAppend) throw new Error('database down');
+      return appendLog(...args);
+    };
+    const handler = createSyncHandler({
+      serverId: SERVER_ID,
+      repository,
+      random: seededRandom(1),
+      now: () => clock,
+      requireUser: true,
+    });
+    const client = (seed: number) =>
+      createSyncClient({
+        transport: async request =>
+          roundTrip(await handler.handle(roundTrip(request), { userId: 'alice' })),
+        store: memorySyncStore(),
+        serverId: SERVER_ID,
+        random: seededRandom(seed),
+        now: () => clock,
+        acknowledge: DRAFT_PROTOCOL_ACK,
+      });
+    return { repository, handler, hooks, client };
+  }
+
+  it('a cancel arriving during the approval is refused: the device joins, no ghost', async () => {
+    const { repository, handler, hooks, client } = instrumented();
+    const phone = client(11);
+    const budget = fictitiousBudget(TODAY);
+    await phone.createAccount(budget);
+    const laptop = client(22);
+    await laptop.requestDevice();
+    await phone.deviceRequests();
+    await laptop.checkDeviceRequest();
+    const [ready] = await phone.deviceRequests();
+
+    const during: { status?: string; cancel?: number } = {};
+    hooks.beforeAppend = async () => {
+      hooks.beforeAppend = undefined;
+      during.status = repository.store.deviceRequests.get(ready.id)?.status;
+      const answer = await handler.handle(
+        { method: 'POST', path: `/v0/device-requests/${ready.id}/cancel`, body: {} },
+        { userId: 'alice' },
+      );
+      during.cancel = answer.status;
+    };
+    await phone.approveDeviceRequest(ready.id);
+    expect(during).toEqual({ status: 'approving', cancel: 409 });
+    expect(repository.store.deviceRequests.get(ready.id)?.status).toBe('approved');
+    // The new device's own cancel is refused too: it joins instead of forgetting its keys.
+    expect(await laptop.cancelDeviceRequest()).toBe('paired');
+    expect((await laptop.sync(null, TODAY)).state).toEqual(budget);
+  });
+
+  it('a failed append puts the request back to pending: it can still be cancelled', async () => {
+    const { repository, hooks, client } = instrumented();
+    const phone = client(11);
+    await phone.createAccount(fictitiousBudget(TODAY));
+    const laptop = client(22);
+    await laptop.requestDevice();
+    await phone.deviceRequests();
+    await laptop.checkDeviceRequest();
+    const [ready] = await phone.deviceRequests();
+    hooks.failAppend = true;
+    await expect(phone.approveDeviceRequest(ready.id)).rejects.toBeTruthy();
+    expect(repository.store.deviceRequests.get(ready.id)?.status).toBe('pending');
+    hooks.failAppend = false;
+    expect(await laptop.cancelDeviceRequest()).toBe('cancelled');
+    expect(repository.store.deviceRequests.get(ready.id)?.status).toBe('declined');
+    expect((await phone.devices()).filter(d => d.active)).toHaveLength(1);
   });
 
   it('expires after 10 minutes and limits open requests', async () => {

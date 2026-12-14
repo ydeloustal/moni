@@ -452,17 +452,30 @@ export function createSyncHandler(options: SyncHandlerOptions) {
       }
     }
 
-    const written = await repo.appendLog(account.id, head.seq, {
-      statements,
-      wraps,
-      confirmations,
-      newDevices: added,
-      logState,
-      recoverySeal,
-    });
+    // The request is reserved first ('approving', conditional write): a cancellation can no longer slip in
+    // between this check and the append. Put back to 'pending' if the append does not happen.
+    let reserved: StoredDeviceRequest | null = null;
+    if (request) {
+      reserved = { ...request, status: 'approving' };
+      if (!(await repo.updateDeviceRequest(reserved, request))) throw notFound();
+    }
+    let written = false;
+    try {
+      written = await repo.appendLog(account.id, head.seq, {
+        statements,
+        wraps,
+        confirmations,
+        newDevices: added,
+        logState,
+        recoverySeal,
+      });
+    } finally {
+      if (request && reserved && !written) await repo.updateDeviceRequest(request, reserved);
+    }
     if (!written) throw moved();
-    // The device is in the log now, whatever happens to the request (the new device checks the log).
-    if (request) await repo.updateDeviceRequest({ ...request, status: 'approved' }, request);
+    if (request && reserved) {
+      await repo.updateDeviceRequest({ ...request, status: 'approved' }, reserved);
+    }
     return ok({ logHead: logHeadOf(logState) });
   }
 

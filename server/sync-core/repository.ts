@@ -68,7 +68,8 @@ export interface StoredDeviceRequest {
   deviceId: string;
   record: Uint8Array;
   commitment: Uint8Array;
-  status: 'pending' | 'approved' | 'declined';
+  /** `approving`: reserved by the approving device while it appends its statement (never cancellable). */
+  status: 'pending' | 'approving' | 'approved' | 'declined';
   approver: { deviceId: string; nonce: Uint8Array } | null;
   requesterNonce: Uint8Array | null;
   createdAt: number;
