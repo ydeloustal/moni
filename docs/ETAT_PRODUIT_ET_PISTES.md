@@ -22,6 +22,15 @@ Légende :
 
 ## 0. En bref
 
+> **Mise à jour du 14 décembre 2026 : comptes et synchro en cours de développement.** Le compte (e-mail + mot de
+> passe ou Google, TOTP à chaque nouvelle connexion, puis biométrie) et la synchro chiffrée de bout en bout sont en
+> cours de développement, sur mobile seulement, avec Supabase (UE) et Brevo pour les e-mails. Tout est **derrière un
+> drapeau** désactivé par défaut : l'app publiée reste 100 % locale. Tant que le format 1
+> ([SYNC_PROTOCOLE.md](SYNC_PROTOCOLE.md)) n'a pas été relu par un spécialiste en cryptographie, seules des **données
+> fictives** passent par le serveur. Les décisions D2, D9 et D12 ont été révisées
+> ([COMPTES_ABONNEMENTS.md](COMPTES_ABONNEMENTS.md) § 11.1). Les passages ci-dessous qui disent que rien n'est
+> développé, ou qui décrivent un compte sans e-mail, datent du 10/12/2026.
+
 - **Aujourd'hui, Moni est une app complète, gratuite, 100 % locale et sans compte**, publiée sur le Web
   (application installable, utilisable hors ligne). Android et iOS sont prêts à être compilés, mais ne sont pas
   publiés dans les stores.
@@ -130,10 +139,16 @@ autres devises. Elle n'est reliée à aucune banque.
 Dans la synchro, ces comptes ne sont **qu'un contenu du budget chiffré**. Le serveur n'en voit ni le nombre, ni les
 noms, ni les montants ([SYNC_PROTOCOLE.md](SYNC_PROTOCOLE.md) § 11).
 
-### 2.2 Le compte utilisateur Moni (n'existe pas encore)
+### 2.2 Le compte utilisateur Moni (en cours de développement)
 
-C'est l'identité qui permet la synchro et l'abonnement. Modèle retenu (décision D2) : **pas d'e-mail ni de mot de
-passe**. L'identité est une clé créée sur l'appareil, avec un **code de secours** affiché une fois.
+C'est l'identité qui permet la synchro et l'abonnement. **Modèle révisé le 14/12/2026 (décision D2)** : e-mail +
+mot de passe, ou Google, avec un **TOTP** à chaque nouvelle connexion, puis déverrouillage par biométrie. Le mot de
+passe ne déchiffre rien : la clé des données s'obtient par **appairage QR** ou avec le **code de secours**. Le
+compte est développé derrière un drapeau, avec des données fictives uniquement, jusqu'à la relecture
+cryptographique.
+
+Le tableau ci-dessous décrit encore le modèle d'origine (clé sans e-mail) ; seules la création et la connexion
+changent : elles passent par Supabase Auth, et la clé de chaque appareil s'ajoute au JWT (D12).
 
 | Besoin                    | Ce qu'il faut                                                                                                                                                                                                                                                                                             | État                                                                                 |
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
