@@ -51,6 +51,23 @@ arrivent dans Mailpit : http://127.0.0.1:54324.
    `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID`, `EXPO_PUBLIC_MONI_SYNC_SERVER_ID=moni-sync`, `GOOGLE_IOS_URL_SCHEME`.
    Ces valeurs sont publiques par nature (elles finissent dans l'app) ; aucune clé secrète ne va dans l'app.
 
+## État de la production (14 décembre 2026)
+
+| Élément                                 | État                                                                                                                                                                   |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Supabase `ztapmzcuhodwjoofkbmn` (Paris) | Schéma `sync`, fonction `sync`, configuration Auth et modèles d'e-mail déployés                                                                                        |
+| Brevo                                   | Domaine `ydeloustal.fr` authentifié (code, DKIM, DMARC), expéditeur `noreply@ydeloustal.fr` (redirigé vers `contact@`), SMTP branché dans Supabase                     |
+| Google Cloud `moni-517714`              | Écran de consentement (mode Test : ajouter les bêta-testeurs), client Web `860627883459-neiv3ek1…`, client Android `fr.moni.app` (SHA-1 du keystore EAS de production) |
+| Build                                   | Profil EAS `beta` : comptes activés, signé avec la clé de production                                                                                                   |
+
+**Attention avant tout `supabase config push`** : le fichier local garde le SMTP et Google désactivés pour la
+stack locale. Lancer `supabase config diff --remote` d'abord, et pousser avec `smtp.enabled` et
+`google.enabled` à `true`, `MONI_EMAIL_SENDER`, `BREVO_SMTP_LOGIN` et `GOOGLE_CLIENT_IDS` renseignés, sinon
+la production perd ces réglages. Les secrets (clé SMTP, secret Google) se saisissent dans le tableau de bord.
+
+Pour publier sur le Play Store, ajouter au client Android Google la SHA-1 de la clé de signature
+d'application de Google Play (Play Console → Intégrité de l'application).
+
 ## Limites connues
 
 - **Relecture cryptographique** du format 1 obligatoire avant toute donnée réelle (SYNC_PROTOCOLE.md § 14).

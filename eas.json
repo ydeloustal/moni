@@ -32,6 +32,16 @@
         "buildType": "apk"
       }
     },
+    "beta": {
+      "extends": "preview",
+      "env": {
+        "EXPO_PUBLIC_MONI_ACCOUNTS": "1",
+        "EXPO_PUBLIC_SUPABASE_URL": "https://ztapmzcuhodwjoofkbmn.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY": "sb_publishable_899ugchhaUdQ56C0DBvnbw_zYW6dqvA",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "860627883459-neiv3ek1v27ip40ls2unhi8ndrg1qe81.apps.googleusercontent.com",
+        "EXPO_PUBLIC_MONI_SYNC_SERVER_ID": "moni-sync"
+      }
+    },
     "production": {
       "extends": "base",
       "autoIncrement": true,
