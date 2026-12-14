@@ -177,6 +177,61 @@ describe('mergeStates: both sides', () => {
     expect(conflicts).toEqual([{ kind: 'reference', area: 'txs', id: 'essence' }]);
   });
 
+  it('moves an element added against a deleted category to the replacement chosen there', () => {
+    const base = addTx(
+      BASE,
+      tx({ id: 'bus', amount: 200, date: '2026-10-05', categoryId: 'transport' }),
+      TODAY,
+      'bus',
+    );
+    // Deleted on one side, its operations moved to "logement"…
+    const local = deleteCategory(base, 'transport', 'logement');
+    // …while the other side, offline, added an operation and a rule in it.
+    const remote = addRule(
+      addTx(
+        base,
+        tx({ id: 'essence', amount: 6000, date: '2026-12-02', categoryId: 'transport' }),
+        TODAY,
+        'essence',
+      ),
+      rule({ id: 'navigo', amount: 8640, categoryId: 'transport' }),
+      'navigo',
+    );
+    const { state: merged, conflicts } = merge(base, local, remote);
+    expect(merged.txs.find(t => t.id === 'bus')?.categoryId).toBe('logement');
+    expect(merged.txs.find(t => t.id === 'essence')?.categoryId).toBe('logement');
+    expect(merged.rules.find(r => r.id === 'navigo')?.categoryId).toBe('logement');
+    expect(conflicts).toEqual([
+      { kind: 'reference', area: 'rules', id: 'navigo' },
+      { kind: 'reference', area: 'txs', id: 'essence' },
+    ]);
+  });
+
+  it('does not guess a replacement when the deleting side moved elements to several categories', () => {
+    const base = addTx(
+      addTx(
+        BASE,
+        tx({ id: 'bus', amount: 200, date: '2026-10-05', categoryId: 'transport' }),
+        TODAY,
+        'bus',
+      ),
+      tx({ id: 'taxi', amount: 2500, date: '2026-10-06', categoryId: 'transport' }),
+      TODAY,
+      'taxi',
+    );
+    const local = updateTx(deleteCategory(base, 'transport', 'logement'), 'taxi', {
+      categoryId: 'loisirs',
+    });
+    const remote = addTx(
+      base,
+      tx({ id: 'essence', amount: 6000, date: '2026-12-02', categoryId: 'transport' }),
+      TODAY,
+      'essence',
+    );
+    const { state: merged } = merge(base, local, remote);
+    expect(merged.txs.find(t => t.id === 'essence')?.categoryId).toBeNull();
+  });
+
   it('keeps the order changed by one side and places the other side’s additions', () => {
     const [first, second, ...rest] = BASE.categories;
     const remote: BudgetState = { ...BASE, categories: [second!, first!, ...rest] };
