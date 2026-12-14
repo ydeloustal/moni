@@ -32,7 +32,7 @@ arrivent dans Mailpit : http://127.0.0.1:54324.
 
 ## Mise en production (à faire)
 
-1. **Supabase** : créer le projet en région **Europe (Francfort)**, plan Pro (sauvegardes, MFA), puis :
+1. **Supabase** : créer le projet en région **Paris (eu-west-3)** : fait le 14/12/2026 (`ztapmzcuhodwjoofkbmn`), schéma, fonction `sync` et configuration déployés. Plan Pro au lancement (sauvegardes). Commandes :
    ```bash
    npx supabase link --project-ref <ref>
    npx supabase db push

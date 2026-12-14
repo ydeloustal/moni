@@ -40,9 +40,9 @@ export function PrivacyScreen() {
             passe ne déchiffre rien ; ton code de secours ou un appareil déjà relié, si.
           </AppText>
           <AppText tone="ink2">
-            Sous-traitants : Supabase (société américaine, hébergement dans l’UE à Francfort ;
-            soumise au CLOUD Act, d’où le chiffrement de bout en bout) et Brevo (envoi des e-mails
-            du compte). Compte supprimé sur demande ou après 12 mois d’inactivité ; sauvegardes
+            Sous-traitants : Supabase (société américaine, hébergement en France, à Paris ; soumise
+            au CLOUD Act, d’où le chiffrement de bout en bout) et Brevo (envoi des e-mails du
+            compte). Compte supprimé sur demande ou après 12 mois d’inactivité ; sauvegardes
             effacées sous 30 jours. Droits RGPD (accès, rectification, effacement, opposition,
             portabilité) : contact@ydeloustal.fr.
           </AppText>

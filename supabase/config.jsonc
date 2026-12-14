@@ -387,7 +387,8 @@
       // Native "Sign in with Google": the app sends Google's ID token (signInWithIdToken). client_id lists
       // the Web client id first, then the Android and iOS ones (Google Cloud console, OAuth clients).
       "google": {
-        "enabled": true,
+        // Off until the Google OAuth clients exist (docs/COMPTES_MISE_EN_PLACE.md, step 3).
+        "enabled": false,
         "client_id": "env(GOOGLE_CLIENT_IDS)",
         "secret": "env(SUPABASE_AUTH_EXTERNAL_GOOGLE_SECRET)",
         "skip_nonce_check": false,

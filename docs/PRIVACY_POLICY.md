@@ -68,7 +68,7 @@ livrets. Il ne voit que des blocs chiffrés, leur taille et leurs dates.
 ### Sous-traitants
 
 - **Supabase** (Supabase Inc., société américaine) héberge l'authentification, la base de données et les fonctions
-  du serveur. Les données sont hébergées dans l'Union européenne, à **Francfort** (Allemagne). Comme société
+  du serveur. Les données sont hébergées dans l'Union européenne, à **Paris** (France). Comme société
   américaine, Supabase peut être soumise à des demandes d'autorités américaines (notamment au titre du _CLOUD Act_),
   même pour des données hébergées dans l'UE. C'est pourquoi tes données de budget lui parviennent **chiffrées de bout
   en bout** : ni Supabase, ni l'éditeur, ni une autorité ne peuvent les lire à partir du serveur. Ton adresse e-mail,
