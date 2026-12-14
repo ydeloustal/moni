@@ -9,8 +9,6 @@ import { normalizeEmail } from '@/features/sync/domain/crypto/passwordKeys';
 interface Held {
   email: string;
   keys: PasswordKeys;
-  /** Older account: Supabase still holds the raw password, to replace by authSecret. */
-  upgrade: boolean;
   /** New password (reset) waiting for the second factor before it can be set. */
   pendingReset: boolean;
 }
@@ -22,7 +20,6 @@ export const passwordSession = {
     held = {
       email: normalizeEmail(email),
       keys,
-      upgrade: flags.upgrade ?? false,
       pendingReset: flags.pendingReset ?? false,
     };
   },
@@ -31,7 +28,7 @@ export const passwordSession = {
     return held && held.email === normalizeEmail(email) ? held.keys : null;
   },
   current: (): Held | null => held,
-  update(flags: Partial<Pick<Held, 'upgrade' | 'pendingReset'>>) {
+  update(flags: Partial<Pick<Held, 'pendingReset'>>) {
     if (held) held = { ...held, ...flags };
   },
   clear() {

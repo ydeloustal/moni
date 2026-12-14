@@ -24,12 +24,22 @@ const mockAuth = {
 const mockPasswordIsCorrect = jest.fn();
 const mockTransport = jest.fn();
 
+/** Derivations running at the same time (scrypt costs 32 MiB each on a phone). */
+const mockKdf = { active: 0, peak: 0 };
 jest.mock('@/features/sync/domain/crypto/passwordKeys', () => {
   const actual = jest.requireActual('@/features/sync/domain/crypto/passwordKeys');
   return {
     ...actual,
-    derivePasswordKeys: (email: string, password: string) =>
-      actual.derivePasswordKeys(email, password, { N: 16, r: 8, p: 1 }),
+    derivePasswordKeys: async (email: string, password: string) => {
+      mockKdf.active += 1;
+      mockKdf.peak = Math.max(mockKdf.peak, mockKdf.active);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 1));
+        return await actual.derivePasswordKeys(email, password, { N: 16, r: 8, p: 1 });
+      } finally {
+        mockKdf.active -= 1;
+      }
+    },
   };
 });
 jest.mock('@/services/backend/supabase', () => ({
@@ -76,40 +86,37 @@ describe('sign-in with password keys', () => {
     expect(passwordSession.keysFor('a@moni.test')?.wrapKey).toHaveLength(32);
   });
 
-  it('migrates an older account: raw password accepted once, then replaced by authSecret', async () => {
-    mockAuth.signInWithPassword.mockResolvedValueOnce(invalid).mockResolvedValueOnce(ok);
-    await auth.signIn('a@moni.test', 'Fictif-2026');
-    expect(mockAuth.signInWithPassword.mock.calls[1][0].password).toBe('Fictif-2026');
-    const authSecret = mockAuth.signInWithPassword.mock.calls[0][0].password;
-    expect(mockAuth.updateUser).toHaveBeenCalledWith({ password: authSecret });
-    expect(passwordSession.current()?.upgrade).toBe(false);
-  });
-
-  it('with 2FA on, migrates only after the authenticator code (Supabase requires aal2)', async () => {
-    mockAuth.signInWithPassword.mockResolvedValueOnce(invalid).mockResolvedValueOnce(ok);
-    level('aal1', 'aal2');
-    expect(await auth.signIn('a@moni.test', 'Fictif-2026')).toEqual({
-      kind: 'totp-required',
-      email: 'a@moni.test',
-    });
+  it('never sends anything but authSecret, even when the server refuses (no raw-password fallback)', async () => {
+    const password = 'Mauvais-2026';
+    mockAuth.signInWithPassword.mockResolvedValue(invalid);
+    mockPasswordIsCorrect.mockResolvedValue(false);
+    await expect(auth.signIn('a@moni.test', password)).rejects.toThrow('Mot de passe oublié');
+    await expect(auth.unlockWithPassword('a@moni.test', password)).rejects.toThrow(
+      'Mot de passe incorrect.',
+    );
+    await expect(auth.changePassword(password, 'Nouveau-2027')).rejects.toThrow(
+      'Mot de passe actuel incorrect.',
+    );
+    const sent = [
+      ...mockAuth.signInWithPassword.mock.calls.map(([c]) => c.password as string),
+      ...mockPasswordIsCorrect.mock.calls.map(([, secret]) => secret as string),
+    ];
+    expect(sent).toHaveLength(3);
+    for (const value of sent) {
+      expect(value).toMatch(/^Mn1-/);
+      expect(value).not.toContain(password);
+    }
     expect(mockAuth.updateUser).not.toHaveBeenCalled();
-    mockAuth.mfa.listFactors.mockResolvedValue({
-      data: { totp: [{ id: 'f1', status: 'verified' }] },
-      error: null,
-    });
-    mockAuth.mfa.challengeAndVerify.mockImplementation(async () => {
-      level('aal2', 'aal2');
-      return ok;
-    });
-    expect((await auth.verifyTotp('123456')).kind).toBe('signed-in');
-    expect(mockAuth.updateUser).toHaveBeenCalledTimes(1);
+    expect(passwordSession.current()).toBeNull();
   });
 
-  it('refuses a wrong password', async () => {
+  it('refuses a wrong password with one authSecret attempt and points to « Mot de passe oublié »', async () => {
     mockAuth.signInWithPassword.mockResolvedValue(invalid);
     await expect(auth.signIn('a@moni.test', 'Mauvais-2026')).rejects.toThrow(
-      'Adresse ou mot de passe incorrect.',
+      auth.WRONG_PASSWORD_HINT,
     );
+    expect(mockAuth.signInWithPassword).toHaveBeenCalledTimes(1);
+    expect(mockAuth.signInWithPassword.mock.calls[0][0].password).toMatch(/^Mn1-/);
     expect(passwordSession.current()).toBeNull();
   });
 });
@@ -143,6 +150,16 @@ describe('second factor', () => {
     expect(step.kind).toBe('signed-in');
   });
 
+  it('does not hide a failed session refresh after a recovery code or turning 2FA off', async () => {
+    mockTransport.mockResolvedValue({ status: 200, body: { recovered: true } });
+    mockAuth.refreshSession.mockResolvedValue({ data: {}, error: { status: 0, message: 'x' } });
+    await expect(auth.recoverTwoFactor('ABCD-EFGH-JKMN-PQRS')).rejects.toThrow(
+      'reconnecte-toi avec ton mot de passe',
+    );
+    mockAuth.mfa.listFactors.mockResolvedValue({ data: { totp: [] }, error: null });
+    await expect(auth.disableTwoFactor()).rejects.toThrow('session n’a pas pu être mise à jour');
+  });
+
   it('a wrong recovery code is explained', async () => {
     mockTransport.mockResolvedValue({ status: 403, body: { detail: 'wrong code' } });
     await expect(auth.recoverTwoFactor('NOPE')).rejects.toThrow(
@@ -170,6 +187,20 @@ describe('second factor', () => {
   });
 });
 
+describe('password confirmation before deleting the account', () => {
+  it('checks authSecret only, and refuses a wrong password', async () => {
+    mockPasswordIsCorrect.mockResolvedValueOnce(false);
+    await expect(auth.confirmPassword('Mauvais-2026')).rejects.toThrow('Mot de passe incorrect.');
+    mockPasswordIsCorrect.mockResolvedValueOnce(true);
+    await expect(auth.confirmPassword('Fictif-2026')).resolves.toBeUndefined();
+    for (const [email, secret] of mockPasswordIsCorrect.mock.calls) {
+      expect(email).toBe('a@moni.test');
+      expect(secret).toMatch(/^Mn1-/);
+    }
+    expect(passwordSession.current()).toBeNull();
+  });
+});
+
 describe('password change', () => {
   it('checks the current password, then sets the new authSecret', async () => {
     mockPasswordIsCorrect.mockResolvedValue(false);
@@ -177,9 +208,12 @@ describe('password change', () => {
       'Mot de passe actuel incorrect.',
     );
     mockPasswordIsCorrect.mockResolvedValueOnce(true);
+    mockKdf.peak = 0;
     const result = await auth.changePassword('Fictif-2026', 'Nouveau-2027');
     expect(mockAuth.updateUser.mock.calls[0][0].password).toMatch(/^Mn1-/);
     expect(result.oldWrapKey).not.toEqual(result.newWrapKey);
+    // The two scrypt derivations run one after the other, never together.
+    expect(mockKdf.peak).toBe(1);
   });
 
   it('asks the emailed code when Supabase wants a reauthentication', async () => {

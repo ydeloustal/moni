@@ -4,6 +4,7 @@
  */
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { AppState, Platform } from 'react-native';
+import { AUTH_SECRET_PREFIX } from '@/features/sync/domain/crypto/passwordKeys';
 import { backendConfig } from './config';
 import { secureSessionStorage } from './secureSessionStorage';
 
@@ -33,13 +34,15 @@ export function supabase(): SupabaseClient {
 /**
  * Checks a password without touching the app's session: signs in on a throwaway client, then closes that
  * new session at once. Used before a password change (the current password is asked again).
+ * Takes authSecret (« Mn1-… »), never the password itself: anything else is refused before any request.
  */
-export async function passwordIsCorrect(email: string, password: string): Promise<boolean> {
+export async function passwordIsCorrect(email: string, authSecret: string): Promise<boolean> {
   if (!backendConfig) throw new Error('Moni accounts are not part of this build.');
+  if (!authSecret.startsWith(AUTH_SECRET_PREFIX)) throw new Error('Only authSecret is ever sent.');
   const probe = createClient(backendConfig.supabaseUrl, backendConfig.publishableKey, {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
   });
-  const { error } = await probe.auth.signInWithPassword({ email, password });
+  const { error } = await probe.auth.signInWithPassword({ email, password: authSecret });
   if (error) {
     if (error.code === 'invalid_credentials') return false;
     throw error;

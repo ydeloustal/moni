@@ -4,8 +4,12 @@
  *
  * Email accounts: the password never leaves the device. scrypt + HKDF turn it into `authSecret`, sent to
  * Supabase in its place, and `wrapKey`, which opens the recovery key sealed on the server so that a new
- * device joins the sync on its own (SYNC_PROTOCOLE § 15, passwordSession.ts). Older accounts still hold the
- * raw password at Supabase: it is replaced by authSecret at their next sign-in.
+ * device joins the sync on its own (SYNC_PROTOCOLE § 15, passwordSession.ts).
+ *
+ * Only authSecret (« Mn1-… ») is ever sent to Supabase, never the password itself, even when the sign-in
+ * fails: a hostile server answering "invalid credentials" must not obtain the password (it opens the sealed
+ * recovery key). Beta accounts created before the switch to authSecret move over with "forgotten password"
+ * (docs/COMPTES_MISE_EN_PLACE.md, migration).
  */
 import {
   derivePasswordKeys,
@@ -81,17 +85,16 @@ async function verifiedTotpFactor() {
 }
 
 /**
- * Work left after the second factor: a new password chosen with "forgotten password", or an older account
- * whose raw password is replaced by authSecret. Supabase refuses both before aal2 when 2FA is on.
- * Failures are kept for the next time (the old password keeps working meanwhile).
+ * Work left after the second factor: a new password chosen with "forgotten password". Supabase refuses it
+ * before aal2 when 2FA is on.
  */
 async function finishPasswordWork(): Promise<void> {
   const held = passwordSession.current();
-  if (!held || (!held.upgrade && !held.pendingReset)) return;
+  if (!held?.pendingReset) return;
   const { error } = await auth().updateUser({ password: held.keys.authSecret });
   if (!error || error.code === 'same_password') {
-    passwordSession.update({ upgrade: false, pendingReset: false });
-  } else if (held.pendingReset && error.code !== 'insufficient_aal') {
+    passwordSession.update({ pendingReset: false });
+  } else if (error.code !== 'insufficient_aal') {
     explain(error);
   }
 }
@@ -152,35 +155,47 @@ export async function resendConfirmation(email: string): Promise<void> {
   if (error) explain(error);
 }
 
-/**
- * Signs in with authSecret; for an older account, with the raw password, which is then replaced by
- * authSecret (after the second factor when there is one).
- */
+/** Shown when the sign-in is refused: beta accounts from before authSecret must choose a new password. */
+export const WRONG_PASSWORD_HINT =
+  'Adresse ou mot de passe incorrect. Compte créé pendant la bêta avant le 15/12/2026 ? ' +
+  'Choisis « Mot de passe oublié » : un code par e-mail te permet d’en définir un nouveau.';
+
+/** Signs in with authSecret only: the password itself is never sent, even to explain a failure. */
 export async function signIn(email: string, password: string): Promise<AuthStep> {
   const keys = await keysOf(email, password);
-  const address = normalizeEmail(email);
-  const first = await auth().signInWithPassword({ email: address, password: keys.authSecret });
-  if (first.error) {
-    if (first.error.code !== 'invalid_credentials') explain(first.error);
-    const legacy = await auth().signInWithPassword({ email: address, password });
-    if (legacy.error)
-      explain(legacy.error.code === 'invalid_credentials' ? first.error : legacy.error);
-    passwordSession.remember(email, keys, { upgrade: true });
-  } else {
-    passwordSession.remember(email, keys);
-  }
+  const { error } = await auth().signInWithPassword({
+    email: normalizeEmail(email),
+    password: keys.authSecret,
+  });
+  if (error?.code === 'invalid_credentials') throw new AuthError(WRONG_PASSWORD_HINT);
+  if (error) explain(error);
+  passwordSession.remember(email, keys);
   return nextStep();
 }
 
 /** The password typed again after a restart, for a device that still has to join (keys in memory only). */
 export async function unlockWithPassword(email: string, password: string): Promise<PasswordKeys> {
   const keys = await keysOf(email, password);
-  const ok =
-    (await passwordIsCorrect(normalizeEmail(email), keys.authSecret)) ||
-    (await passwordIsCorrect(normalizeEmail(email), password));
-  if (!ok) throw new AuthError('Mot de passe incorrect.');
+  if (!(await passwordIsCorrect(normalizeEmail(email), keys.authSecret))) {
+    throw new AuthError('Mot de passe incorrect.');
+  }
   passwordSession.remember(email, keys);
   return keys;
+}
+
+/**
+ * Checks the signed-in user's password again before an irreversible action (account deletion), through
+ * authSecret only. Throws when it is wrong; nothing is kept in memory.
+ */
+export async function confirmPassword(password: string): Promise<void> {
+  const { data } = await auth().getSession();
+  const email = data.session?.user.email;
+  if (!email) throw new AuthError('Reconnecte-toi pour continuer.');
+  const keys = await keysOf(email, password);
+  keys.wrapKey.fill(0);
+  if (!(await passwordIsCorrect(normalizeEmail(email), keys.authSecret))) {
+    throw new AuthError('Mot de passe incorrect.');
+  }
 }
 
 /** Null when the user closed Google's window. */
@@ -241,11 +256,12 @@ export async function changePassword(
   if (!strongEnough(next)) {
     throw new AuthError('10 caractères au moins, avec majuscules, minuscules et chiffres.');
   }
-  const [oldKeys, newKeys] = await Promise.all([keysOf(email, current), keysOf(email, next)]);
-  const ok =
-    (await passwordIsCorrect(email, oldKeys.authSecret)) ||
-    (await passwordIsCorrect(email, current));
-  if (!ok) throw new AuthError('Mot de passe actuel incorrect.');
+  // One scrypt at a time (32 MiB each): two at once are too much for a modest phone.
+  const oldKeys = await keysOf(email, current);
+  if (!(await passwordIsCorrect(email, oldKeys.authSecret))) {
+    throw new AuthError('Mot de passe actuel incorrect.');
+  }
+  const newKeys = await keysOf(email, next);
   const { error } = await auth().updateUser({
     password: newKeys.authSecret,
     ...(nonce ? { nonce: nonce.trim() } : {}),
@@ -339,7 +355,15 @@ export async function disableTwoFactor(): Promise<void> {
   }
   // Still with the aal2 token: the codes belonged to the removed factor.
   await accountApi('POST', '/mfa/recovery-codes/delete');
-  await auth().refreshSession();
+  await refreshAfterFactorChange(
+    'La double authentification est désactivée, mais ta session n’a pas pu être mise à jour. Vérifie ta connexion, puis reconnecte-toi si besoin.',
+  );
+}
+
+/** The session must reflect a factor removed on the server (aal): a failure is reported, not ignored. */
+async function refreshAfterFactorChange(message: string): Promise<void> {
+  const { error } = await auth().refreshSession();
+  if (error) throw new AuthError(message);
 }
 
 export async function verifyTotp(code: string): Promise<AuthStep> {
@@ -356,7 +380,9 @@ export async function verifyTotp(code: string): Promise<AuthStep> {
  */
 export async function recoverTwoFactor(code: string): Promise<AuthStep> {
   await accountApi('POST', '/mfa/recover', { code });
-  await auth().refreshSession();
+  await refreshAfterFactorChange(
+    'Code accepté : la double authentification est retirée. Ta session n’a pas pu être mise à jour : reconnecte-toi avec ton mot de passe.',
+  );
   return nextStep();
 }
 
