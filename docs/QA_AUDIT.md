@@ -56,3 +56,26 @@ Séparation `authSecret`/`wrapKey`, scellement AES-GCM, engagement/révélation 
 révocation + rotation atomiques, règles serveur (aal2 conditionnel, codes 2FA à usage unique, propriétaire seul,
 CORS), migration additive, refusion de `syncNow`, PIN existants vérifiables, aucun réseau sans compte, transfert QR
 intact, session web de verrouillage limitée à une échéance ≤ 1 h, aucun secret commité.
+
+## Contre-audit n°2 (15/12/2026) — verdict : NON VALIDÉ
+
+Vérifications : `tsc`, `expo lint`, `sync-edge-shared --check` OK ; 68 suites / 556 tests OK.
+
+Corrections de l'audit n°1 : **C1, E2, M1, M2, M3, F1–F8 corrigés** (tests vérifiant réellement la propriété ;
+aucun chemin n'envoie autre chose que `Mn1-…` à Supabase, garde dans `passwordIsCorrect`). **E1 partiellement**.
+
+### Nouveaux constats
+
+- **N1 (Élevé, bloquant)** — « Remplacer » : la copie de sécurité est un instantané ordinaire (anneau de 3),
+  écrasé en quelques minutes par les instantanés suivants, et aucun écran ne permet de la restaurer, alors que
+  l'écran promet une copie. Corriger : copie dédiée hors de l'anneau + « Restaurer » dans Réglages → Mes données ;
+  test avec dépôt réel (sans simuler `saveSnapshot`).
+- **N2 (Moyen)** — Saisies faites entre « Remplacer » et la première synchro jetées (`adoptRemote`). Fusionner
+  avec l'état vide de remplacement comme base.
+- **N3 (Moyen)** — Budget au propriétaire inconnu (appareils de bêta) téléversé dans le compte d'un autre
+  utilisateur sans question. Demander quand le budget est non vide et le propriétaire inconnu.
+- **N4 (Moyen)** — Appels Supabase Auth (`getSession`, rafraîchissement) sans délai : la synchro automatique peut
+  rester figée. `fetch` avec délai dans `createClient`.
+- **N5 (Faible)** — Course approbation / annulation d'une demande d'appareil → appareil fantôme ; la doc affirme à
+  tort une écriture conditionnelle. Réserver la demande avant `appendLog`.
+- **N6 (Faible)** — Le test de « Remplacer » simule `saveSnapshot` et ne vérifie pas la restauration.
