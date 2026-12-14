@@ -3,7 +3,7 @@
  * in the keychain and is refreshed only while the app is in the foreground.
  */
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { backendConfig } from './config';
 import { secureSessionStorage } from './secureSessionStorage';
 
@@ -17,7 +17,9 @@ export function supabase(): SupabaseClient {
       storage: secureSessionStorage,
       autoRefreshToken: true,
       persistSession: true,
-      detectSessionInUrl: false,
+      // Web: "Sign in with Google" comes back to the app with a one-time code in the URL (PKCE).
+      detectSessionInUrl: Platform.OS === 'web',
+      flowType: 'pkce',
     },
   });
   const created = client;

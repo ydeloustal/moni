@@ -43,7 +43,7 @@ Docs: https://docs.expo.dev/eas/index.md
 ## Project constraints
 
 - Offline by default: no network calls at runtime (no fetch, XHR, WebSocket), no remote fonts/images, no analytics, no OTA updates. ESLint and `server/sync-dev/__tests__/boundaries.test.ts` enforce it.
-- Single exception: Moni accounts (optional sign-in + end-to-end encrypted sync, Supabase), built only with `EXPO_PUBLIC_MONI_ACCOUNTS=1`, iOS and Android only. All network code lives in `src/services/backend` and is reached only from `src/features/account`. Without the flag, Android builds keep INTERNET blocked. The server never receives budget data in clear. Setup: docs/COMPTES_MISE_EN_PLACE.md.
+- Single exception: Moni accounts (optional sign-in + end-to-end encrypted sync, Supabase), built only with `EXPO_PUBLIC_MONI_ACCOUNTS=1`, on every platform (web included: its CSP then allows Moni's Supabase project only). The account is optional: signed out, the app works offline as before. All network code lives in `src/services/backend` and is reached only from `src/features/account`. Without the flag, Android builds keep INTERNET blocked. The server never receives budget data in clear. Setup: docs/COMPTES_MISE_EN_PLACE.md.
 - All money values are integer cents. Business logic in `src/features/*/domain` is pure (no React, no clock, no storage).
 - All persistence goes through the `BudgetRepository` interface in `src/services/storage`.
 - `server/sync-core` holds the sync server rules, shared by the local dev server (`server/sync-dev`, Node, loopback, in memory) and the Supabase Edge Function (`supabase/functions/sync`). After editing it, run `node scripts/sync-edge-shared.mjs` (CI checks the copy in `supabase/functions/_shared`). The app never imports `server/`.
