@@ -11,9 +11,9 @@ Ce fichier permet de reprendre le travail sans refaire l'audit. Il est mis à jo
 | 1. Audit | Fait (ci-dessous) |
 | 2. Architecture cible | Fait (ci-dessous) |
 | 3. Planification et répartition | Fait (ci-dessous) |
-| 4. Développement | En cours : agents A (UX/PIN) et B (comptes/synchro) en parallèle |
-| 5. Intégration | À faire |
-| 6. Contrôle qualité (agent `moni-qa-reviewer`) | À faire |
+| 4. Développement | Fait : agents A (UX/PIN), B1 (comptes/sécurité), B2 (moteur de synchro) |
+| 5. Intégration | Fait (`57ade1b`, `7a0acf5`, `77ce3f2`) : 522 tests, tsc, lint OK |
+| 6. Contrôle qualité (agent `moni-qa-reviewer`) | En cours : audit 1 |
 | 7. Finalisation (docs, bilan) | À faire |
 
 ## 1. Audit
@@ -151,3 +151,12 @@ Contrats entre A et B :
   454 tests OK. `app/security.tsx` est provisoire (remplacé par celui de B1). À reprendre à l'intégration :
   `TransferReceiveScreen` (`router.replace('/')` → `goHome()`), `CategoryScreen` (retour vers `/categories`),
   `CAHIER_DES_CHARGES.md` (« verrouillage après une minute »), « Effacer toutes mes données » garde le code.
+- Agent B1 terminé et intégré (`57ade1b`, conflit `app/security.tsx` résolu en faveur de la vraie page) :
+  2FA facultative (aal2 exigé seulement avec un facteur TOTP vérifié, cache 10 s), 10 codes de récupération 2FA
+  (80 bits, SHA-256), scrypt N=2^15 r=8 p=1 → `authSecret` (« Mn1- » + base64url) et `wrapKey`, clé de secours
+  scellée AES-256-GCM (objet type 5), demandes d'appareil pour comptes Google (engagement/révélation + code à
+  6 chiffres), révocation = revoke + rotate dans un envoi, déconnexion = auto-retrait, état de synchro lié à
+  l'utilisateur, correctif de course dans `syncNow`, `docs/SECURITE.md`. Migration additive
+  `20261214170000_security.sql` (retour arrière documenté), appliquée seulement en local. e2e local : 25 vérifs OK.
+- Intégration : indicateur dans Réglages → Compte, `goHome()` après réception QR, retour catégories,
+  synchros d'après-action passées par le moteur (`requestAccountSync`), redémarrage du moteur après liaison.
