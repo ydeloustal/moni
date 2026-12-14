@@ -23,6 +23,8 @@ export interface AccountSnapshot {
   /** Pairing confirmations, by hex device id. */
   confirmations: Map<string, Uint8Array>;
   head: StoredHead;
+  /** Recovery key sealed by the password (opaque, SYNC_PROTOCOLE § 15), or null. */
+  recoverySeal: Uint8Array | null;
   /** State of `log` when the repository keeps it; otherwise the handler replays the log. */
   logState?: DeviceLogState;
 }
@@ -42,6 +44,8 @@ export interface LogAppend {
   newDevices: string[];
   /** State after the append, already replayed and checked by the handler. */
   logState: DeviceLogState;
+  /** New recovery seal (null deletes it); undefined leaves it as it is. */
+  recoverySeal?: Uint8Array | null;
 }
 
 export interface StoredChallenge {
@@ -53,6 +57,22 @@ export interface StoredChallenge {
 export interface StoredSession {
   accountId: string;
   deviceId: string;
+  expiresAt: number;
+}
+
+/** A new device's request to join, relayed to the account's devices (SYNC_PROTOCOLE § 16). */
+export interface StoredDeviceRequest {
+  /** Hex, 16 random bytes. */
+  id: string;
+  accountId: string;
+  /** Hex id of the requesting device (from its record). */
+  deviceId: string;
+  record: Uint8Array;
+  commitment: Uint8Array;
+  status: 'pending' | 'approved' | 'declined';
+  approver: { deviceId: string; nonce: Uint8Array } | null;
+  requesterNonce: Uint8Array | null;
+  createdAt: number;
   expiresAt: number;
 }
 
@@ -79,4 +99,9 @@ export interface SyncRepository {
   saveSession(key: string, session: StoredSession): Promise<void>;
   getSession(key: string): Promise<StoredSession | null>;
   deleteSession(key: string): Promise<void>;
+  setRecoverySeal(accountId: string, seal: Uint8Array | null): Promise<void>;
+  saveDeviceRequest(request: StoredDeviceRequest): Promise<void>;
+  getDeviceRequest(id: string): Promise<StoredDeviceRequest | null>;
+  /** Every request of the account, expired ones included (the handler filters them). */
+  listDeviceRequests(accountId: string): Promise<StoredDeviceRequest[]>;
 }

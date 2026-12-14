@@ -3,9 +3,13 @@
  * content is checked cryptographically by the sync client.
  */
 import {
+  decodeBinary,
+  decodeId,
+  decodeInteger,
   decodeLogHead,
   decodeStringArray,
   decodeVersionHead,
+  encodeId,
   isObject,
   ROUTES,
   WireFormatError,
@@ -13,8 +17,11 @@ import {
   type ApiRequest,
   type AppendLogBody,
   type CreateAccountBody,
+  type DeviceRequestBody,
+  type DeviceRequestStatus,
   type RecoveryBody,
   type SessionBody,
+  deviceRequestPath,
 } from '../domain/api';
 import type { SyncTransport } from './transport';
 
@@ -37,6 +44,48 @@ export class SyncApiError extends Error {
 function str(value: unknown, what: string): string {
   if (typeof value !== 'string') throw new WireFormatError(what);
   return value;
+}
+
+const nullableStr = (value: unknown, what: string): string | null =>
+  value === null || value === undefined ? null : str(value, what);
+
+export interface DeviceRequestInfo {
+  id: string;
+  accountId: Uint8Array;
+  record: Uint8Array;
+  commitment: Uint8Array;
+  status: DeviceRequestStatus;
+  approver: { deviceId: Uint8Array; nonce: Uint8Array } | null;
+  requesterNonce: Uint8Array | null;
+  createdAt: number;
+  expiresAt: number;
+}
+
+function deviceRequestOf(value: unknown): DeviceRequestInfo {
+  if (!isObject(value)) throw new WireFormatError('device request');
+  const status = value.status;
+  if (status !== 'pending' && status !== 'approved' && status !== 'declined') {
+    throw new WireFormatError('device request status');
+  }
+  const approver = value.approver;
+  if (approver !== null && !isObject(approver)) throw new WireFormatError('approver');
+  return {
+    id: encodeId(decodeId(value.id, 'request id')),
+    accountId: decodeId(value.accountId, 'account id'),
+    record: decodeBinary(value.record, 'device record', 512),
+    commitment: decodeBinary(value.commitment, 'commitment', 64),
+    status,
+    approver: approver
+      ? {
+          deviceId: decodeId(approver.deviceId, 'approver id'),
+          nonce: decodeBinary(approver.nonce, 'approver nonce', 64),
+        }
+      : null,
+    requesterNonce:
+      value.requesterNonce === null ? null : decodeBinary(value.requesterNonce, 'nonce', 64),
+    createdAt: decodeInteger(value.createdAt, 'created at'),
+    expiresAt: decodeInteger(value.expiresAt, 'expires at'),
+  };
 }
 
 export function createApiClient(transport: SyncTransport) {
@@ -66,6 +115,7 @@ export function createApiClient(transport: SyncTransport) {
         accountId: str(r.accountId, 'account id'),
         logHead: decodeLogHead(r.logHead),
         statements: decodeStringArray(r.statements, 'statements', 100_000),
+        recoverySeal: nullableStr(r.recoverySeal, 'recovery seal'),
       };
     },
     async recover(body: RecoveryBody) {
@@ -111,6 +161,42 @@ export function createApiClient(transport: SyncTransport) {
     async version(token: string, number: number) {
       const r = await call({ method: 'GET', path: `${ROUTES.versions}/${number}`, token });
       return str(r.version, 'version');
+    },
+    async putRecoverySeal(token: string, seal: string | null) {
+      await call({ method: 'POST', path: ROUTES.recoverySeal, token, body: { seal } });
+    },
+    /** New device (signed-in user, no device session). */
+    async createDeviceRequest(body: DeviceRequestBody) {
+      return deviceRequestOf(await call({ method: 'POST', path: ROUTES.deviceRequests, body }));
+    },
+    async deviceRequest(id: string) {
+      return deviceRequestOf(await call({ method: 'GET', path: deviceRequestPath(id) }));
+    },
+    async revealDeviceRequest(id: string, nonce: string) {
+      return deviceRequestOf(
+        await call({ method: 'POST', path: deviceRequestPath(id, 'reveal'), body: { nonce } }),
+      );
+    },
+    /** Device already in the account (device session). */
+    async deviceRequests(token: string) {
+      const r = await call({ method: 'GET', path: ROUTES.deviceRequests, token });
+      if (!Array.isArray(r.requests) || r.requests.length > 100) {
+        throw new WireFormatError('device requests');
+      }
+      return r.requests.map(deviceRequestOf);
+    },
+    async answerDeviceRequest(token: string, id: string, nonce: string) {
+      return deviceRequestOf(
+        await call({
+          method: 'POST',
+          path: deviceRequestPath(id, 'answer'),
+          token,
+          body: { nonce },
+        }),
+      );
+    },
+    async declineDeviceRequest(token: string, id: string) {
+      await call({ method: 'POST', path: deviceRequestPath(id, 'decline'), token, body: {} });
     },
     async putVersion(token: string, version: string) {
       const r = await call({ method: 'POST', path: ROUTES.versions, token, body: { version } });

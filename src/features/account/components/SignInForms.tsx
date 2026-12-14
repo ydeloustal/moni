@@ -21,15 +21,13 @@ import {
   signIn,
   signInWithGoogle,
   signUp,
+  strongEnough,
   type AuthStep,
 } from '../services/authService';
 import { useAction } from './useAction';
 
 type Mode = 'sign-in' | 'sign-up';
 type Pending = { kind: 'confirm'; email: string } | { kind: 'reset'; email: string } | null;
-
-const strongEnough = (password: string) =>
-  password.length >= 10 && /[a-z]/.test(password) && /[A-Z]/.test(password) && /\d/.test(password);
 
 export function SignInForms({ onStep }: { onStep: (step: AuthStep) => void }) {
   const [mode, setMode] = useState<Mode>('sign-in');
@@ -237,8 +235,9 @@ function ResetPassword({
           hint="10 caractères au moins, majuscules, minuscules et chiffres"
         />
         <AppText variant="caption" tone="muted">
-          Ton budget reste chiffré avec des clés qui ne dépendent pas du mot de passe : le changer
-          ne fait rien perdre.
+          Ton budget reste chiffré sur tes appareils : rien n’est perdu. Un appareil déjà connecté
+          adaptera la synchronisation au nouveau mot de passe (et te donnera un nouveau code de
+          secours) ; sans autre appareil, garde ton code de secours sous la main.
         </AppText>
         {error ? <Banner tone="bad" title={error} /> : null}
         <Button

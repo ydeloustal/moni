@@ -3,7 +3,13 @@
  * `store` stays inspectable so that tests can check that nothing readable ever reaches the server.
  */
 import type { DeviceLogState } from '@/features/sync/domain/crypto/deviceLog';
-import type { StoredChallenge, StoredHead, StoredSession, SyncRepository } from './repository';
+import type {
+  StoredChallenge,
+  StoredDeviceRequest,
+  StoredHead,
+  StoredSession,
+  SyncRepository,
+} from './repository';
 
 export interface MemoryAccount {
   id: string;
@@ -14,6 +20,7 @@ export interface MemoryAccount {
   confirmations: Map<string, Uint8Array>;
   versions: Map<number, Uint8Array>;
   head: StoredHead;
+  recoverySeal: Uint8Array | null;
 }
 
 export interface MemoryStore {
@@ -22,6 +29,7 @@ export interface MemoryStore {
   devices: Map<string, string>;
   challenges: Map<string, StoredChallenge>;
   sessions: Map<string, StoredSession>;
+  deviceRequests: Map<string, StoredDeviceRequest>;
 }
 
 export function memoryRepository(): SyncRepository & { store: MemoryStore } {
@@ -30,6 +38,7 @@ export function memoryRepository(): SyncRepository & { store: MemoryStore } {
     devices: new Map(),
     challenges: new Map(),
     sessions: new Map(),
+    deviceRequests: new Map(),
   };
 
   return {
@@ -46,6 +55,7 @@ export function memoryRepository(): SyncRepository & { store: MemoryStore } {
         wraps: [...account.wraps],
         confirmations: new Map(account.confirmations),
         head: account.head,
+        recoverySeal: account.recoverySeal,
       };
     },
     async accountIdForDevice(deviceId) {
@@ -76,6 +86,7 @@ export function memoryRepository(): SyncRepository & { store: MemoryStore } {
       account.wraps.push(...change.wraps);
       change.confirmations.forEach((value, key) => account.confirmations.set(key, value));
       change.newDevices.forEach(id => store.devices.set(id, accountId));
+      if (change.recoverySeal !== undefined) account.recoverySeal = change.recoverySeal;
       return true;
     },
     async putVersion(accountId, expectedNumber, version, versionsKept) {
@@ -108,6 +119,22 @@ export function memoryRepository(): SyncRepository & { store: MemoryStore } {
     async deleteSession(key) {
       store.sessions.delete(key);
     },
+    async setRecoverySeal(accountId, seal) {
+      const account = store.accounts.get(accountId);
+      if (account) account.recoverySeal = seal;
+    },
+    async saveDeviceRequest(request) {
+      store.deviceRequests.set(request.id, { ...request });
+    },
+    async getDeviceRequest(id) {
+      const request = store.deviceRequests.get(id);
+      return request ? { ...request } : null;
+    },
+    async listDeviceRequests(accountId) {
+      return [...store.deviceRequests.values()]
+        .filter(r => r.accountId === accountId)
+        .map(r => ({ ...r }));
+    },
   };
 }
 
@@ -126,6 +153,7 @@ export function storeContains(store: MemoryStore, marker: Uint8Array): boolean {
       ...account.wraps,
       ...account.versions.values(),
       ...account.confirmations.values(),
+      ...(account.recoverySeal ? [account.recoverySeal] : []),
     ];
     if (blobs.some(contains)) return true;
   }
