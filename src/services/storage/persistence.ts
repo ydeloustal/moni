@@ -78,3 +78,37 @@ export function saveBudget(
 export function saveSnapshot(repository: BudgetRepository, state: BudgetState): Promise<void> {
   return repository.writeSnapshot(serializeSnapshot(state), SNAPSHOTS_KEPT);
 }
+
+/**
+ * The budget as it was before being replaced by a Moni account's: kept apart from the snapshots (never
+ * pruned), until the user restores or deletes it (Réglages → Mes données).
+ */
+export function saveSafetyCopy(repository: BudgetRepository, state: BudgetState): Promise<void> {
+  return repository.writeSafetyCopy(serializeSnapshot(state));
+}
+
+export interface SafetyCopy {
+  state: BudgetState;
+  /** ISO date and time of the copy. */
+  createdAt: string;
+}
+
+/** The safety copy, checked like a snapshot; null when there is none or it is unreadable. */
+export async function readSafetyCopy(
+  repository: BudgetRepository,
+  today: Day,
+): Promise<SafetyCopy | null> {
+  await repository.open();
+  const stored = await repository.readSafetyCopy();
+  if (!stored) return null;
+  try {
+    return { state: parseSnapshot(stored.data, today), createdAt: stored.createdAt };
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteSafetyCopy(repository: BudgetRepository): Promise<void> {
+  await repository.open();
+  await repository.writeSafetyCopy(null);
+}

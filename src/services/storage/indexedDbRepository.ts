@@ -41,6 +41,7 @@ class MoniDatabase extends Dexie {
   settings!: Table<SettingsRecord, number>;
   snapshots!: Table<SnapshotRecord, number>;
   syncState!: Table<{ id: 1; data: string }, number>;
+  safetyCopy!: Table<{ id: 1; createdAt: string; data: string }, number>;
 
   constructor(name: string) {
     super(name);
@@ -56,6 +57,7 @@ class MoniDatabase extends Dexie {
       snapshots: '++id',
     });
     this.version(2).stores({ syncState: 'id' });
+    this.version(3).stores({ safetyCopy: 'id' });
   }
 
   get userTables(): Table[] {
@@ -172,9 +174,19 @@ export function createIndexedDbRepository(name = 'moni'): BudgetRepository {
       else await db().syncState.put({ id: 1, data: json });
     },
 
+    async readSafetyCopy() {
+      const row = await db().safetyCopy.get(1);
+      return row ? { createdAt: row.createdAt, data: row.data } : null;
+    },
+
+    async writeSafetyCopy(data) {
+      if (data === null) await db().safetyCopy.delete(1);
+      else await db().safetyCopy.put({ id: 1, createdAt: new Date().toISOString(), data });
+    },
+
     async clearAll() {
       const d = db();
-      const tables = [...d.userTables, d.snapshots, d.syncState];
+      const tables = [...d.userTables, d.snapshots, d.syncState, d.safetyCopy];
       await d.transaction('rw', tables, async () => {
         await Promise.all(tables.map(t => t.clear()));
       });

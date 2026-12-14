@@ -25,7 +25,14 @@ export interface BudgetRepository {
    */
   readSyncState(): Promise<string | null>;
   writeSyncState(json: string | null): Promise<void>;
-  /** Erases every user data, snapshots included ("Erase all my data"). */
+  /**
+   * Copy of the budget kept apart before it is replaced by a Moni account's (« Remplacer », « Commencer avec
+   * un budget vide »). Outside the snapshot ring: never pruned nor overwritten by snapshots. Null: none.
+   */
+  readSafetyCopy(): Promise<{ createdAt: string; data: string } | null>;
+  /** Stores the copy (replacing the previous one), or deletes it (null). */
+  writeSafetyCopy(data: string | null): Promise<void>;
+  /** Erases every user data, snapshots and safety copy included ("Erase all my data"). */
   clearAll(): Promise<void>;
   /** Asks the platform to keep the data (web: persistent storage). Best effort. */
   requestPersistence(): Promise<boolean>;

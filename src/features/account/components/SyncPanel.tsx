@@ -29,6 +29,7 @@ import {
   signOutAndForget,
   syncStatus,
   type BudgetChoice,
+  type BudgetQuestion,
   type SyncSetup,
 } from '../services/syncService';
 import { DeviceRequestsCard } from './DeviceRequestsCard';
@@ -49,7 +50,6 @@ export function SyncPanel({
   const [setup, setSetup] = useState<SyncSetup | null>(null);
   const [devices, setDevices] = useState<number | null>(null);
   const [recoveryCode, setRecoveryCode] = useState<string | null>(null);
-  const [uploadedNotice, setUploadedNotice] = useState(false);
   const { error, run } = useAction();
   const confirm = useConfirm();
 
@@ -74,7 +74,6 @@ export function SyncPanel({
         if (result.kind !== 'ready') return;
         // This device may have just been linked: the automatic sync starts over at once.
         restartAccountSync();
-        if (result.notice === 'local-budget-uploaded') setUploadedNotice(true);
         if (result.recoveryCode) setRecoveryCode(result.recoveryCode);
         const status = await syncStatus().catch(() => null);
         if (alive && status?.linked) setDevices(status.devices);
@@ -220,19 +219,6 @@ export function SyncPanel({
         <DeviceRequestsCard onChanged={start} />
       </>
     );
-    if (uploadedNotice) {
-      body = (
-        <>
-          <Banner tone="info" title="Le budget de cet appareil est maintenant celui de ton compte.">
-            <AppText variant="caption" tone="ink2">
-              Il est chiffré sur cet appareil avant d’être envoyé, puis synchronisé avec tes autres
-              appareils.
-            </AppText>
-          </Banner>
-          {body}
-        </>
-      );
-    }
   }
 
   return (
@@ -342,7 +328,7 @@ function BudgetChoiceCard({
   onChoose,
   onCancel,
 }: {
-  reason: 'other-user' | 'existing-account';
+  reason: BudgetQuestion;
   accountExists: boolean;
   onChoose: (choice: BudgetChoice) => void;
   onCancel: () => void;
@@ -350,29 +336,35 @@ function BudgetChoiceCard({
   const subtitle =
     reason === 'other-user'
       ? 'Le budget de cet appareil a été utilisé avec un autre compte Moni. Rien n’a été envoyé : que veux-tu en faire ?'
-      : 'Ton compte a déjà un budget, et cet appareil en a un autre, créé sans compte. Rien n’a été envoyé : que veux-tu en faire ?';
+      : accountExists
+        ? 'Ton compte a déjà un budget, et cet appareil en a un autre. Rien n’a été envoyé : que veux-tu en faire ?'
+        : 'Cet appareil a déjà un budget. Rien n’a été envoyé : veux-tu l’utiliser pour ton compte ?';
   return (
     <Card title="Quel budget garder ?" subtitle={subtitle}>
       <Stack gap={space.sm}>
         <Button
           kind="primary"
-          label="Fusionner avec mon compte"
+          label={accountExists ? 'Fusionner avec mon compte' : 'Utiliser ce budget pour mon compte'}
           onPress={() => onChoose('merge')}
           testID="budget-choice-merge"
         />
         <AppText variant="caption" tone="muted">
-          Les opérations de cet appareil s’ajoutent à celles de ton compte.
+          {accountExists
+            ? 'Les opérations de cet appareil s’ajoutent à celles de ton compte.'
+            : 'Il est chiffré sur cet appareil, puis synchronisé avec tes autres appareils.'}
         </AppText>
         <Button
           label={
-            accountExists ? 'Remplacer par le budget de mon compte' : 'Repartir d’un budget vide'
+            accountExists
+              ? 'Remplacer par le budget de mon compte'
+              : 'Commencer avec un budget vide'
           }
           onPress={() => onChoose('replace')}
           testID="budget-choice-replace"
         />
         <AppText variant="caption" tone="muted">
-          Le budget actuel est remplacé sur cet appareil. Une copie de sécurité en est gardée sur
-          l’appareil ; fais aussi une sauvegarde (Réglages → Mes données) si tu veux le conserver.
+          Une copie du budget actuel est gardée sur cet appareil : tu pourras le restaurer depuis
+          Réglages → Mes données.
         </AppText>
         <Button kind="ghost" label="Annuler" onPress={onCancel} testID="budget-choice-cancel" />
         <AppText variant="caption" tone="muted">

@@ -30,7 +30,7 @@ import { backendConfig } from '@/services/backend/config';
 import { supabase } from '@/services/backend/supabase';
 import { deleteAccountOnServer, syncTransport } from '@/services/backend/syncTransport';
 import type { SyncStore } from '@/features/sync/services/syncStore';
-import { saveSnapshot } from '@/services/storage/persistence';
+import { saveSafetyCopy } from '@/services/storage/persistence';
 import { budgetStore, repository } from '@/services/store/instance';
 import type { BudgetState } from '@/types/domain';
 import { todayOf } from '@/utils/dates';
@@ -77,7 +77,9 @@ function sync(): SyncClient {
 }
 
 async function signedInUser(): Promise<{ id: string; email: string } | null> {
-  const { data } = await supabase().auth.getSession();
+  const { data, error } = await supabase().auth.getSession();
+  // Token refresh failed for lack of network or by timeout (fetchWithTimeout): retried later, not a sign-out.
+  if (error?.name === 'AuthRetryableFetchError') throw error;
   const user = data.session?.user;
   return user ? { id: user.id, email: user.email ?? '' } : null;
 }
@@ -126,24 +128,23 @@ export async function syncStatus(): Promise<SyncStatus> {
 
 /** Where the set-up after sign-in ended. `recoveryCode`: a new code, to show once. */
 export type SyncSetup =
-  | {
-      kind: 'ready';
-      recoveryCode?: string;
-      /** The budget of this device (used without an account until now) became the account's first version. */
-      notice?: 'local-budget-uploaded';
-    }
+  | { kind: 'ready'; recoveryCode?: string }
   /** The account exists on another device and this one could not join on its own. */
   | { kind: 'needs-device'; passwordAccount: boolean; passwordKnown: boolean }
   /**
    * The budget on this device may not be this user's: nothing is sent before the user chooses.
-   * `other-user`: it belongs to another Moni user who used this device. `existing-account`: it was made
-   * without an account, and this user's account already has a budget.
+   * `other-user`: it belongs to another Moni user who used this device. `unknown-owner`: nobody is recorded
+   * for it (made without an account, or by a version from before owners were recorded).
    */
-  | { kind: 'needs-choice'; reason: 'other-user' | 'existing-account'; accountExists: boolean };
+  | { kind: 'needs-choice'; reason: BudgetQuestion; accountExists: boolean };
+
+export type BudgetQuestion = 'other-user' | 'unknown-owner';
 
 /**
- * Answer to `needs-choice`. `merge`: this budget joins the account's (merged). `replace`: a safety copy of
- * this budget is kept on the device (snapshot), then it is replaced by the account's. (Cancel = sign out.)
+ * Answer to `needs-choice`. `merge`: this budget goes into the account (merged with the account's budget,
+ * or its first version when there is none). `replace`: a dedicated safety copy of this budget is kept on the
+ * device (Réglages → Mes données can restore it), then the account's budget (or an empty one) replaces it.
+ * (Cancel = sign out.)
  */
 export type BudgetChoice = 'merge' | 'replace';
 
@@ -168,32 +169,30 @@ async function localBudget(): Promise<BudgetState> {
 
 /**
  * Whether the local budget may go into this user's account without asking (null) or not (the reason).
- * Automatic: empty budget, budget already this user's, or budget made without an account while the user
- * has no sync account yet (switching from no account to an account, the usual case).
+ * Automatic only for an empty budget or a budget already this user's: a budget with no recorded owner (made
+ * without an account, or on a device from before owners were recorded) is asked about too.
  */
-async function budgetQuestion(
-  userId: string,
-  accountExists: boolean,
-): Promise<'other-user' | 'existing-account' | null> {
+async function budgetQuestion(userId: string): Promise<BudgetQuestion | null> {
   if (isEmptyBudget(await localBudget())) return null;
   const owner = await store.budgetOwner();
   if (owner === userId) return null;
-  if (owner !== null) return 'other-user';
-  return accountExists ? 'existing-account' : null;
+  return owner === null ? 'unknown-owner' : 'other-user';
 }
 
 /**
- * The next sync takes the account's budget as it is, instead of merging (choice "replace"). The local
- * budget was also emptied, so that a restart before that sync still loses nothing of the account's.
+ * Choice "replace": the empty budget written in place of the local one. The first sync takes the account's
+ * budget and merges, with this empty budget as the common base, what was typed since: nothing typed in
+ * between is lost, nothing of the replaced budget comes back. Null: no replacement waiting for its sync.
  */
-let adoptRemote = false;
+let adoptBase: BudgetState | null = null;
 
 async function replaceLocalBudget(): Promise<void> {
   const state = await localBudget();
-  // Safety copy first: the budget being replaced stays among the device's snapshots.
-  await saveSnapshot(repository, state);
-  adoptRemote = true;
-  await budgetStore.replaceAll(emptyState(todayOf()));
+  // Safety copy first, kept apart from the snapshot ring until the user restores or deletes it.
+  await saveSafetyCopy(repository, state);
+  const empty = emptyState(todayOf());
+  adoptBase = empty;
+  await budgetStore.replaceAll(empty);
 }
 
 /**
@@ -217,10 +216,9 @@ export async function setUpSync(choice?: BudgetChoice): Promise<SyncSetup> {
   }
 
   const accountExists = (await accountOnServer()) !== null;
-  const ownerBefore = await store.budgetOwner();
   if (choice === 'replace') await replaceLocalBudget();
   else if (!choice) {
-    const reason = await budgetQuestion(user.id, accountExists);
+    const reason = await budgetQuestion(user.id);
     if (reason) return { kind: 'needs-choice', reason, accountExists };
   }
   // From here the local budget is this user's (theirs already, empty, or by their choice).
@@ -234,13 +232,9 @@ export async function setUpSync(choice?: BudgetChoice): Promise<SyncSetup> {
         state,
         keys ? { sealWith: keys.wrapKey } : {},
       );
-      adoptRemote = false;
-      const uploaded = ownerBefore === null && !choice && !isEmptyBudget(state);
-      return {
-        kind: 'ready',
-        recoveryCode,
-        ...(uploaded ? { notice: 'local-budget-uploaded' as const } : {}),
-      };
+      // Version 1 is the local budget itself: nothing left to adopt.
+      adoptBase = null;
+      return { kind: 'ready', recoveryCode };
     } catch (error) {
       // Another device of the same user created the account meanwhile: join it instead.
       if (!(error instanceof SyncApiError && error.status === 409)) throw error;
@@ -334,8 +328,11 @@ export async function checkDeviceRequest(): Promise<
   return { state: 'paired', ...(await afterJoin()) };
 }
 
-/** 'paired': approved meanwhile, this device is already in the account (it keeps its keys). */
-export async function cancelDeviceRequest(): Promise<'cancelled' | 'paired'> {
+/**
+ * 'paired': approved meanwhile, this device is already in the account (it keeps its keys). 'approving': the
+ * other device is adding it right now; the request can no longer be cancelled.
+ */
+export async function cancelDeviceRequest(): Promise<'cancelled' | 'paired' | 'approving'> {
   const result = await sync().cancelDeviceRequest();
   if (result === 'paired') await afterJoin();
   return result;
@@ -451,20 +448,23 @@ export function syncNow(): Promise<SyncOutcome | null> {
       await ensureOwner(user.id);
       if (!(await store.loadDevice())) return null;
       await budgetStore.flush();
-      // "Replace" chosen at set-up: the account's budget is taken as it is.
-      const adopting = adoptRemote;
-      const local: BudgetState | null = adopting ? null : budgetStore.getSnapshot().state;
+      // "Replace" chosen at set-up: the account's budget is taken as it is (nothing local is sent)...
+      const base = adoptBase;
+      const local: BudgetState | null = base ? null : budgetStore.getSnapshot().state;
       const result = await sync().sync(local, todayOf());
-      if (adopting) adoptRemote = false;
+      if (base) adoptBase = null;
       await budgetStore.flush();
       const current = budgetStore.getSnapshot().state;
       let next = result.state;
-      if (!adopting && current && current !== local) {
+      if (base && current) {
+        // ...then what was typed since the replacement is merged in (the empty budget is the base).
+        next = mergeStates(base, current, result.state, { prefer: 'local' }).state;
+      } else if (current && current !== local) {
         next = mergeStates(local, current, result.state, { prefer: 'local' }).state;
       }
       if (JSON.stringify(next) !== JSON.stringify(current)) {
-        // Not a user change: the automatic sync must not start again because of it.
-        markAppliedBySync(next);
+        // Only the server's own state is marked: local changes merged in must still be sent (next sync).
+        if (JSON.stringify(next) === JSON.stringify(result.state)) markAppliedBySync(next);
         await budgetStore.replaceAll(next);
       }
       return {
@@ -498,7 +498,7 @@ export async function forgetThisDevice(): Promise<void> {
   fence.open = false;
   fence = { open: true };
   client = null;
-  adoptRemote = false;
+  adoptBase = null;
   await store.forget();
 }
 

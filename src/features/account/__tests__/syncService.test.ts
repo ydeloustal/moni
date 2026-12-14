@@ -36,7 +36,6 @@ const mockStore = {
 };
 /** The store handed to the sync client (what a running client can still write). */
 let mockClientStore: { saveDevice: (d: unknown) => Promise<void> } | null = null;
-const mockSaveSnapshot = jest.fn();
 const mockConfirmPassword = jest.fn();
 let snapshot: { state: BudgetState | null } = { state: null };
 const mockBudget = {
@@ -55,9 +54,6 @@ jest.mock('@/features/sync/services/syncClient', () => ({
     mockClientStore = options.store;
     return mockClient;
   },
-}));
-jest.mock('@/services/storage/persistence', () => ({
-  saveSnapshot: (...args: unknown[]) => mockSaveSnapshot(...args),
 }));
 jest.mock('@/services/store/instance', () => ({
   budgetStore: {
@@ -283,15 +279,18 @@ describe('owner of the local budget (another user, or an account that already ha
     expect(mockStore.setBudgetOwner).toHaveBeenCalledWith('alice');
   });
 
-  it('budget made without an account, no sync account yet: it becomes version 1, with a notice', async () => {
+  it('budget with no recorded owner, no sync account yet: asks too, « use it » in one tap', async () => {
     mockStore.budgetOwner.mockResolvedValue(null);
-    mockClient.createAccount.mockResolvedValue({ accountId: 'x', recoveryCode: 'CODE' });
     expect(await service.setUpSync()).toEqual({
-      kind: 'ready',
-      recoveryCode: 'CODE',
-      notice: 'local-budget-uploaded',
+      kind: 'needs-choice',
+      reason: 'unknown-owner',
+      accountExists: false,
     });
+    expect(mockClient.createAccount).not.toHaveBeenCalled();
+    mockClient.createAccount.mockResolvedValue({ accountId: 'x', recoveryCode: 'CODE' });
+    expect(await service.setUpSync('merge')).toEqual({ kind: 'ready', recoveryCode: 'CODE' });
     expect(mockClient.createAccount).toHaveBeenCalledWith(snapshot.state, {});
+    expect(mockStore.setBudgetOwner).toHaveBeenCalledWith('alice');
   });
 
   it('budget of another user: asks, and never creates nor joins an account before the choice', async () => {
@@ -320,7 +319,7 @@ describe('owner of the local budget (another user, or an account that already ha
     passwordSession.remember('a@moni.test', keys);
     expect(await service.setUpSync()).toEqual({
       kind: 'needs-choice',
-      reason: 'existing-account',
+      reason: 'unknown-owner',
       accountExists: true,
     });
     expect(mockClient.joinWithPassword).not.toHaveBeenCalled();
@@ -333,34 +332,7 @@ describe('owner of the local budget (another user, or an account that already ha
     expect(mockStore.setBudgetOwner).toHaveBeenCalledWith('alice');
     expect(mockClient.createAccount).toHaveBeenCalledWith(snapshot.state, {});
   });
-
-  it('"replace": a safety copy first, then the account’s budget is taken as it is', async () => {
-    mockStore.budgetOwner.mockResolvedValue(null);
-    mockTransport.mockResolvedValue(ACCOUNT_EXISTS);
-    passwordSession.remember('a@moni.test', keys);
-    const before = snapshot.state as BudgetState;
-    const remote = state({ txs: [tx({ id: 'acct', amount: 9, date: '2026-10-03' })] });
-    mockClient.joinWithPassword.mockImplementation(async () => {
-      mockStore.loadDevice.mockResolvedValue(linked);
-      return 'joined';
-    });
-    mockClient.sync.mockResolvedValue({
-      state: remote,
-      conflicts: [],
-      downloaded: true,
-      uploaded: false,
-      version: 2,
-    });
-    expect(await service.setUpSync('replace')).toEqual({ kind: 'ready' });
-    expect(mockSaveSnapshot).toHaveBeenCalledWith(expect.anything(), before);
-    expect(mockSaveSnapshot.mock.invocationCallOrder[0]).toBeLessThan(
-      mockBudget.replaceAll.mock.invocationCallOrder[0],
-    );
-    await waitForSync();
-    // The first sync sends no local budget: the account's one replaces it.
-    expect(mockClient.sync).toHaveBeenCalledWith(null, expect.any(String));
-    expect(snapshot.state).toEqual(remote);
-  });
+  // « Remplacer » runs against the real storage: replaceBudget.test.ts.
 });
 
 /** Lets the sync started without waiting (syncAfterChange) finish. */

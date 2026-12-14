@@ -5,7 +5,14 @@ import { account, rule, state, tx } from '@/test/fixtures';
 import type { BudgetState } from '@/types/domain';
 import { diffStates, isEmptyChangeSet } from '../diff';
 import { createIndexedDbRepository } from '../indexedDbRepository';
-import { loadBudget, saveBudget, saveSnapshot } from '../persistence';
+import {
+  deleteSafetyCopy,
+  loadBudget,
+  readSafetyCopy,
+  saveBudget,
+  saveSafetyCopy,
+  saveSnapshot,
+} from '../persistence';
 import { createSqliteRepository } from '../sqlite/sqliteRepository';
 import type { BudgetRepository } from '../types';
 import { nodeSqlite } from './nodeSqlite';
@@ -211,6 +218,24 @@ describe.each(backends)('%s repository', (_name, factory) => {
     };
     await expect(repository.write(poisoned)).rejects.toThrow();
     expect(((await repository.read()) as BudgetState).goals).toHaveLength(1);
+  });
+
+  it('keeps the safety copy apart from the snapshots, across restarts, until erased', async () => {
+    const { repository, reopen } = factory();
+    await repository.open();
+    const before = sample();
+    await saveSafetyCopy(repository, before);
+    for (let i = 0; i < 6; i++) await saveSnapshot(repository, state({}));
+    expect(await repository.readSnapshots()).toHaveLength(3);
+    const again = reopen();
+    const copy = await readSafetyCopy(again, TODAY);
+    expect(copy?.state).toEqual(before);
+    expect(Date.parse(copy?.createdAt ?? '')).not.toBeNaN();
+    await deleteSafetyCopy(again);
+    expect(await readSafetyCopy(again, TODAY)).toBeNull();
+    await saveSafetyCopy(again, before);
+    await again.clearAll();
+    expect(await readSafetyCopy(again, TODAY)).toBeNull();
   });
 });
 

@@ -370,6 +370,23 @@ export function createSqliteRepository(
       }
     },
 
+    async readSafetyCopy() {
+      const [row] = await db().all<{ created_at: string; data: string }>(
+        'SELECT created_at, data FROM safety_copy WHERE id = 1',
+      );
+      return row ? { createdAt: row.created_at, data: row.data } : null;
+    },
+
+    async writeSafetyCopy(data) {
+      if (data === null) await db().run('DELETE FROM safety_copy');
+      else {
+        await db().run(
+          'INSERT INTO safety_copy (id, created_at, data) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET created_at = excluded.created_at, data = excluded.data',
+          [new Date().toISOString(), data],
+        );
+      }
+    },
+
     async clearAll() {
       await db().transaction(async tx => {
         await applyChanges(tx, {
@@ -386,6 +403,7 @@ export function createSqliteRepository(
         });
         await tx.exec('DELETE FROM snapshots');
         await tx.exec('DELETE FROM sync_state');
+        await tx.exec('DELETE FROM safety_copy');
       });
       await db().exec('VACUUM');
     },

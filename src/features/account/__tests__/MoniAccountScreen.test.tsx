@@ -199,7 +199,7 @@ describe('Moni account screen', () => {
     mocked(auth.currentStep).mockResolvedValue(signedIn);
     mocked(sync.setUpSync).mockResolvedValue({
       kind: 'needs-choice',
-      reason: 'existing-account',
+      reason: 'unknown-owner',
       accountExists: true,
     });
     mocked(sync.signOutAndForget).mockResolvedValue(undefined);
@@ -213,13 +213,24 @@ describe('Moni account screen', () => {
     expect(sync.setUpSync).not.toHaveBeenCalledWith('merge');
   });
 
-  it('tells when the budget of this device became the account’s first version', async () => {
+  it('a budget with no owner and no account yet: « use it for my account » in one tap', async () => {
     mocked(auth.currentStep).mockResolvedValue(signedIn);
-    mocked(sync.setUpSync).mockResolvedValue({ kind: 'ready', notice: 'local-budget-uploaded' });
+    mocked(sync.setUpSync)
+      .mockResolvedValueOnce({
+        kind: 'needs-choice',
+        reason: 'unknown-owner',
+        accountExists: false,
+      })
+      .mockResolvedValue({ kind: 'ready' });
     await renderWithProviders(<MoniAccountScreen />);
-    expect(
-      await screen.findByText('Le budget de cet appareil est maintenant celui de ton compte.'),
-    ).toBeTruthy();
+    expect(await screen.findByText(/veux-tu l’utiliser pour ton compte/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Commencer avec un budget vide' })).toBeTruthy();
+    expect(screen.getByText(/Réglages → Mes données/)).toBeTruthy();
+    await fireEvent.press(
+      screen.getByRole('button', { name: 'Utiliser ce budget pour mon compte' }),
+    );
+    await waitFor(() => expect(sync.setUpSync).toHaveBeenLastCalledWith('merge'));
+    expect(await screen.findByText('Synchronisation activée')).toBeTruthy();
   });
 
   it('warns before signing out the last device of a Google account', async () => {

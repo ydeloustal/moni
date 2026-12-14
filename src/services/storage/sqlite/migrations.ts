@@ -101,6 +101,17 @@ export const SQLITE_MIGRATIONS: readonly SqlMigration[] = [
       )`,
     ],
   },
+  {
+    version: 3,
+    description: 'Safety copy kept before a budget is replaced by an account’s',
+    statements: [
+      `CREATE TABLE safety_copy (
+        id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+        created_at TEXT NOT NULL,
+        data TEXT NOT NULL
+      )`,
+    ],
+  },
 ];
 
 export const LATEST_SQLITE_VERSION = SQLITE_MIGRATIONS.reduce((v, m) => Math.max(v, m.version), 0);

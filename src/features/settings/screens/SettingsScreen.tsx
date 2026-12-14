@@ -34,6 +34,7 @@ import { space, useTheme } from '@/theme';
 import { dayLongLabel } from '@/utils/dates';
 import { centsToInput, formatMoney, parseAmount } from '@/utils/money';
 import { AccentPicker } from '../components/AccentPicker';
+import { SafetyCopyRow } from '../components/SafetyCopyRow';
 
 export function SettingsScreen() {
   const state = useBudget();
@@ -136,6 +137,7 @@ export function SettingsScreen() {
               subtitle="Remplace les données de cet appareil"
               onPress={() => router.push('/transfer-receive')}
             />
+            <SafetyCopyRow />
           </Card>
           <Card
             title="Budget"
