@@ -15,12 +15,15 @@ export function Segmented<T extends string | number>({
   value,
   onChange,
   wrap,
+  dense,
 }: {
   label: string;
   options: readonly SegmentOption<T>[];
   value: T;
   onChange: (value: T) => void;
   wrap?: boolean;
+  /** Many short options on one line (phones): each one as wide as its label, narrow padding. */
+  dense?: boolean;
 }) {
   const c = useColors();
   return (
@@ -44,7 +47,7 @@ export function Segmented<T extends string | number>({
               accessibilityLabel={o.label}
               style={(state: InteractionState) => [
                 styles.item,
-                wrap ? null : { flex: 1 },
+                wrap ? null : dense ? styles.dense : { flex: 1 },
                 {
                   backgroundColor: selected ? c.surface : 'transparent',
                   borderColor: state.focused ? c.focus : 'transparent',
@@ -69,6 +72,7 @@ export function Segmented<T extends string | number>({
 }
 
 const styles = StyleSheet.create({
+  dense: { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', paddingHorizontal: space.xs },
   selected: { boxShadow: '0 1px 3px rgba(15, 23, 42, 0.12)' },
   group: { flexDirection: 'row', borderRadius: radius.pill, padding: 3, gap: 3 },
   item: {

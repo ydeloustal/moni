@@ -38,7 +38,7 @@ export function LockSettings() {
   const on = config?.pin ?? false;
   return (
     <Card
-      title="Verrouillage par code"
+      title="Verrouillage"
       subtitle={
         config === null
           ? undefined
@@ -63,7 +63,7 @@ export function LockSettings() {
             value={config.delayMs}
             onChange={delay => void setAutoLockDelay(delay)}
             options={DELAY_OPTIONS}
-            wrap
+            dense
           />
           <Divider />
           <ListRow title="Changer le code" onPress={() => openPin('change')} />
