@@ -9,6 +9,9 @@ interface Fake {
   waiting: { postMessage: jest.Mock };
   reload: jest.Mock;
   fire: (type: string) => void;
+  update: jest.Mock;
+  /** The tab becomes visible again. */
+  showTab: () => void;
 }
 
 function setup(options: { controller: boolean }): Fake {
@@ -24,7 +27,13 @@ function setup(options: { controller: boolean }): Fake {
   const reload = jest.fn();
   const g = globalThis as Record<string, unknown>;
   g.__DEV__ = false;
-  g.document = { readyState: 'complete', visibilityState: 'visible', addEventListener: jest.fn() };
+  const documentListeners: Record<string, Handler[]> = {};
+  g.document = {
+    readyState: 'complete',
+    visibilityState: 'visible',
+    addEventListener: (type: string, handler: Handler) =>
+      (documentListeners[type] ??= []).push(handler),
+  };
   Object.defineProperty(globalThis, 'navigator', {
     configurable: true,
     value: {
@@ -45,6 +54,8 @@ function setup(options: { controller: boolean }): Fake {
     waiting,
     reload,
     fire: type => handlers[type]?.forEach(h => h()),
+    update: registration.update,
+    showTab: () => documentListeners.visibilitychange?.forEach(h => h()),
   };
 }
 
@@ -92,5 +103,25 @@ describe('PWA update', () => {
     expect(module.isUpdateAvailable()).toBe(true);
     module.applyUpdate();
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('looks for a new version when coming back to the tab at most once a day', async () => {
+    const start = Date.UTC(2026, 11, 15, 9);
+    const now = jest.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const { module, update, showTab } = setup({ controller: true });
+      module.registerServiceWorker();
+      await flush();
+      showTab();
+      now.mockReturnValue(start + 60 * 60 * 1000);
+      showTab();
+      expect(update).not.toHaveBeenCalled();
+      now.mockReturnValue(start + module.UPDATE_CHECK_MS);
+      showTab();
+      showTab();
+      expect(update).toHaveBeenCalledTimes(1);
+    } finally {
+      now.mockRestore();
+    }
   });
 });

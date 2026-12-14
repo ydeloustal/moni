@@ -49,11 +49,18 @@ function track(registration: ServiceWorkerRegistration) {
       if (installing.state === 'installed') offer(registration.waiting ?? installing);
     });
   });
-  // Look for a new version when the user comes back to the tab (fails silently offline).
+  // Look for a new version when the user comes back to the tab, at most once a day (the browser also
+  // checks at each page load). Fails silently offline.
+  let lastCheck = Date.now();
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') registration.update().catch(() => undefined);
+    if (document.visibilityState !== 'visible' || Date.now() - lastCheck < UPDATE_CHECK_MS) return;
+    lastCheck = Date.now();
+    registration.update().catch(() => undefined);
   });
 }
+
+/** Shortest time between two update checks made when coming back to the tab. */
+export const UPDATE_CHECK_MS = 24 * 60 * 60 * 1000;
 
 export function registerServiceWorker(): void {
   if (__DEV__ || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
