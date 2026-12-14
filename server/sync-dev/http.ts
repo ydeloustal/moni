@@ -74,7 +74,7 @@ export function listen(
         token: auth?.startsWith('Bearer ') ? auth.slice(7) : undefined,
         body,
       };
-      const result = sync.handle(apiRequest);
+      const result = await sync.handle(apiRequest);
       send(result.status, result.body);
     } catch (error) {
       const tooLarge = error instanceof Error && error.message === 'too-large';

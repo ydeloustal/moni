@@ -136,10 +136,33 @@ export interface PutVersionResult {
   versionHead: VersionHead;
 }
 
+/** New device through the recovery code (signed-in user only, on their own account). */
+export interface RecoveryBody {
+  /** RECOVERY_ADD_DEVICE of the new device, then any REVOKE_DEVICE, all signed with the recovery key. */
+  statements: string[];
+  expectedHead: LogHead;
+}
+export interface RecoveryResult {
+  accountId: string;
+  logHead: LogHead;
+  /** Data keys wrapped for the recovery key, every epoch: only the recovery code opens them. */
+  recoveryWraps: string[];
+}
+
+/** Where a signed-in user stands: no account yet, or the account's log head (to recover a device). */
+export interface AccountStatusResult {
+  accountId: string | null;
+  logHead: LogHead | null;
+  /** The whole device log (public keys and signatures only), checked again by the device. */
+  statements: string[];
+}
+
 /* ---------- routes ---------- */
 
 export const ROUTES = {
   createAccount: `${API_PREFIX}/accounts`,
+  accountStatus: `${API_PREFIX}/accounts/mine`,
+  recovery: `${API_PREFIX}/recovery`,
   challenge: `${API_PREFIX}/auth/challenge`,
   session: `${API_PREFIX}/auth/session`,
   log: `${API_PREFIX}/log`,

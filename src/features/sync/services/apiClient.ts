@@ -13,6 +13,7 @@ import {
   type ApiRequest,
   type AppendLogBody,
   type CreateAccountBody,
+  type RecoveryBody,
   type SessionBody,
 } from '../domain/api';
 import type { SyncTransport } from './transport';
@@ -55,6 +56,24 @@ export function createApiClient(transport: SyncTransport) {
         accountId: str(r.accountId, 'account id'),
         logHead: decodeLogHead(r.logHead),
         versionHead: decodeVersionHead(r.versionHead),
+      };
+    },
+    /** The signed-in user's own account (production server only). */
+    async accountStatus() {
+      const r = await call({ method: 'GET', path: ROUTES.accountStatus });
+      if (r.accountId === null) return null;
+      return {
+        accountId: str(r.accountId, 'account id'),
+        logHead: decodeLogHead(r.logHead),
+        statements: decodeStringArray(r.statements, 'statements', 100_000),
+      };
+    },
+    async recover(body: RecoveryBody) {
+      const r = await call({ method: 'POST', path: ROUTES.recovery, body });
+      return {
+        accountId: str(r.accountId, 'account id'),
+        logHead: decodeLogHead(r.logHead),
+        recoveryWraps: decodeStringArray(r.recoveryWraps, 'recovery wraps', 10_000),
       };
     },
     async challenge(deviceId: string) {

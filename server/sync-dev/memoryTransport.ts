@@ -12,6 +12,6 @@ const roundTrip = <T>(value: T): T =>
 export const memoryTransport =
   (server: DevSyncServer): SyncTransport =>
   async request => {
-    const response: ApiResponse = server.handle(roundTrip(request));
+    const response: ApiResponse = await server.handle(roundTrip(request));
     return roundTrip(response);
   };

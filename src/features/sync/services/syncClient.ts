@@ -47,7 +47,11 @@ import {
   wrapDataKey,
 } from '../domain/crypto/keyWrap';
 import { checkPairingConfirmation, pairingConfirmation } from '../domain/crypto/pairing';
-import { deriveRecoveryKeys, encodeRecoveryCode } from '../domain/crypto/recoveryCode';
+import {
+  decodeRecoveryCode,
+  deriveRecoveryKeys,
+  encodeRecoveryCode,
+} from '../domain/crypto/recoveryCode';
 import { mergeStates, same, type MergeConflict } from '../domain/merge';
 import { createApiClient, SyncApiError } from './apiClient';
 import type { LinkedDevice, SyncStore } from './syncStore';
@@ -80,6 +84,8 @@ export type SyncClientErrorCode =
   | 'revoked'
   | 'rollback'
   | 'missing-key'
+  | 'no-account'
+  | 'wrong-recovery-code'
   | 'invalid-data'
   | 'busy';
 
@@ -375,6 +381,76 @@ export function createSyncClient(options: SyncClientOptions) {
         synced: { number: 1, hash: version.hash, base: initial },
       });
       return { accountId: encodeId(accountId), recoveryCode: encodeRecoveryCode(recoveryKey) };
+    },
+
+    /**
+     * New device of a signed-in user, without any other device at hand: joins the user's account with the
+     * recovery code (SYNC_PROTOCOLE § 9.3). The code never leaves the device: it signs the statement adding
+     * this device and opens the data key wrapped for it. Production server only (it needs a signed-in user).
+     */
+    async restoreWithRecoveryCode(code: string): Promise<{ accountId: string }> {
+      if (await store.loadDevice()) throw new SyncClientError('already-linked');
+      let recovery;
+      try {
+        recovery = deriveRecoveryKeys(decodeRecoveryCode(code));
+      } catch {
+        throw new SyncClientError('wrong-recovery-code');
+      }
+      for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+        const current = await api.accountStatus();
+        if (!current) throw new SyncClientError('no-account');
+        const log = current.statements.map(s => decodeBinary(s, 'statement'));
+        const state = replayDeviceLog(log);
+        const accountId = decodeId(current.accountId, 'account id');
+        if (!equalBytes(state.accountId, accountId)) throw new SyncClientError('account-mismatch');
+        if (!equalBytes(state.recovery.signPublic, recovery.signPublic)) {
+          throw new SyncClientError('wrong-recovery-code');
+        }
+        const { record, secrets } = newDevice();
+        const statement = signStatement(
+          {
+            ...nextPosition(state),
+            createdAt: seconds(),
+            signer: { kind: 'recovery' },
+            body: { kind: 'recovery-add-device', device: record },
+          },
+          recovery.signSecret,
+          random(32),
+        );
+        let answer;
+        try {
+          answer = await api.recover({
+            statements: [encodeBinary(statement)],
+            expectedHead: { seq: state.head.seq, hash: bytesToHex(state.head.hash) },
+          });
+        } catch (error) {
+          if (error instanceof SyncApiError && error.status === 409) continue;
+          throw error;
+        }
+        const nextLog = [...log, statement];
+        const next = replayDeviceLog(nextLog);
+        if (answer.accountId !== current.accountId) throw new SyncClientError('account-mismatch');
+        const dataKeys: Record<number, Uint8Array> = {};
+        for (const text of answer.recoveryWraps) {
+          const bytes = decodeBinary(text, 'key wrap');
+          const { header } = parseKeyWrap(bytes);
+          const info = next.epochs[header.epoch];
+          if (dataKeys[header.epoch] || !info) continue;
+          dataKeys[header.epoch] = unwrapDataKey(bytes, {
+            accountId,
+            epoch: header.epoch,
+            recipientKind: RecipientKind.Recovery,
+            recipientId: ZERO_ID,
+            senderSignPublic: authorKeyFor(next, header.epoch, header.senderDeviceId),
+            commitment: info.commitment,
+            recipientKemSecret: recovery.kemSecret,
+          });
+        }
+        if (!dataKeys[next.epoch]) throw new SyncClientError('missing-key', `epoch ${next.epoch}`);
+        await store.saveDevice({ accountId, record, secrets, log: nextLog, dataKeys, synced: null });
+        return { accountId: current.accountId };
+      }
+      throw new SyncClientError('busy');
     },
 
     /** New device: creates its keys and returns the content of the QR code to show (base64). */
