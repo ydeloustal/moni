@@ -100,7 +100,9 @@ async function finishPasswordWork(): Promise<void> {
 }
 
 export async function currentStep(): Promise<AuthStep> {
-  const { data } = await auth().getSession();
+  const { data, error } = await auth().getSession();
+  // Token refresh failed for lack of network or by timeout: a passing failure, not a sign-out.
+  if (error?.name === 'AuthRetryableFetchError') throw error;
   const session = data.session;
   if (!session) return { kind: 'signed-out' };
   const email = session.user.email ?? '';
