@@ -52,6 +52,11 @@ module.exports = defineConfig([
     },
   },
   {
+    // Local development prototype of the sync server: Node only, never bundled with the app.
+    files: ['server/**/*.{ts,mjs}'],
+    rules: { 'no-console': 'off' },
+  },
+  {
     files: ['scripts/**/*.{js,mjs}', 'public/**/*.js', '*.config.js'],
     languageOptions: {
       globals: {

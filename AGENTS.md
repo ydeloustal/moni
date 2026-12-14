@@ -45,3 +45,4 @@ Docs: https://docs.expo.dev/eas/index.md
 - 100% offline: no network calls at runtime (no fetch, XHR, WebSocket), no remote fonts/images, no analytics, no OTA updates. ESLint enforces part of this.
 - All money values are integer cents. Business logic in `src/features/*/domain` is pure (no React, no clock, no storage).
 - All persistence goes through the `BudgetRepository` interface in `src/services/storage`.
+- `server/` is a local development prototype of the sync backend (docs/SYNC_PROTOTYPE.md): Node only, loopback only, in memory, fictitious data only. The app never imports it, and the sync client (`src/features/sync/services`) is not wired into the app before the cryptographic review of the sync format; a test enforces both.
