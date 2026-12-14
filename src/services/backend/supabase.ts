@@ -29,3 +29,21 @@ export function supabase(): SupabaseClient {
   });
   return created;
 }
+
+/**
+ * Checks a password without touching the app's session: signs in on a throwaway client, then closes that
+ * new session at once. Used before a password change (the current password is asked again).
+ */
+export async function passwordIsCorrect(email: string, password: string): Promise<boolean> {
+  if (!backendConfig) throw new Error('Moni accounts are not part of this build.');
+  const probe = createClient(backendConfig.supabaseUrl, backendConfig.publishableKey, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  });
+  const { error } = await probe.auth.signInWithPassword({ email, password });
+  if (error) {
+    if (error.code === 'invalid_credentials') return false;
+    throw error;
+  }
+  await probe.auth.signOut({ scope: 'local' });
+  return true;
+}

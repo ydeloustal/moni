@@ -27,9 +27,11 @@ interface StoredRecord {
 interface PublicPart {
   version: 1;
   accountId: string;
+  /** Moni user this sync state belongs to (absent before 14/12/2026). */
+  userId?: string;
   record: StoredRecord;
   log: string[];
-  synced: { number: number; hash: string; base: BudgetState } | null;
+  synced: { number: number; hash: string; base: BudgetState; epoch?: number } | null;
 }
 
 interface SecretPart {
@@ -56,8 +58,33 @@ const decodeRecord = (r: StoredRecord): LinkedDevice['record'] => ({
 export function deviceSyncStore(repository: BudgetRepository): SyncStore & {
   /** Forgets this device's sync state and keys (sign-out, account deletion). */
   forget(): Promise<void>;
+  /** The user of the stored sync state: undefined if none is stored, null if saved before owners. */
+  owner(): Promise<string | null | undefined>;
+  /** States that the sync state belongs to this user from now on (written at every save). */
+  claim(userId: string): Promise<void>;
 } {
+  let owner: string | null = null;
+
+  async function readPublic(): Promise<PublicPart | null> {
+    await repository.open();
+    const json = await repository.readSyncState();
+    return json ? (JSON.parse(json) as PublicPart) : null;
+  }
+
   return {
+    async owner() {
+      const pub = await readPublic();
+      return pub ? (pub.userId ?? null) : undefined;
+    },
+
+    async claim(userId) {
+      owner = userId;
+      const pub = await readPublic();
+      if (pub && pub.userId !== userId) {
+        await repository.writeSyncState(JSON.stringify({ ...pub, userId }));
+      }
+    },
+
     async loadDevice() {
       await repository.open();
       const [json, secretJson] = await Promise.all([
@@ -66,6 +93,8 @@ export function deviceSyncStore(repository: BudgetRepository): SyncStore & {
       ]);
       if (!json || !secretJson) return null;
       const pub = JSON.parse(json) as PublicPart;
+      // Another user's sync state is never used: the caller forgets it (syncService).
+      if (owner && pub.userId && pub.userId !== owner) return null;
       const secret = JSON.parse(secretJson) as SecretPart;
       // Keys and state from two different devices (restored backup, reinstall): unusable.
       if (secret.deviceId !== pub.record.deviceId) return null;
@@ -82,7 +111,12 @@ export function deviceSyncStore(repository: BudgetRepository): SyncStore & {
           Object.entries(secret.dataKeys).map(([epoch, key]) => [Number(epoch), bin(key)]),
         ),
         synced: pub.synced
-          ? { number: pub.synced.number, hash: bin(pub.synced.hash), base: pub.synced.base }
+          ? {
+              number: pub.synced.number,
+              hash: bin(pub.synced.hash),
+              base: pub.synced.base,
+              ...(pub.synced.epoch ? { epoch: pub.synced.epoch } : {}),
+            }
           : null,
       };
     },
@@ -100,6 +134,7 @@ export function deviceSyncStore(repository: BudgetRepository): SyncStore & {
       const pub: PublicPart = {
         version: 1,
         accountId: b64(device.accountId),
+        ...(owner ? { userId: owner } : {}),
         record: encodeRecord(device.record),
         log: device.log.map(b64),
         synced: device.synced
@@ -107,6 +142,7 @@ export function deviceSyncStore(repository: BudgetRepository): SyncStore & {
               number: device.synced.number,
               hash: b64(device.synced.hash),
               base: device.synced.base,
+              ...(device.synced.epoch ? { epoch: device.synced.epoch } : {}),
             }
           : null,
       };
@@ -123,6 +159,10 @@ export function deviceSyncStore(repository: BudgetRepository): SyncStore & {
         signSecret: string;
         kemSecret: string;
         secret: string;
+        request?: {
+          id: string;
+          answer?: { accountId: string; approverId: string; approverNonce: string };
+        };
       };
       const record = decodeRecord(p.record);
       const pending: PendingPairing = {
@@ -133,6 +173,21 @@ export function deviceSyncStore(repository: BudgetRepository): SyncStore & {
           kemSecret: bin(p.kemSecret),
         },
         secret: bin(p.secret),
+        ...(p.request
+          ? {
+              request: {
+                id: p.request.id,
+                ...(p.request.answer
+                  ? {
+                      answer: {
+                        ...p.request.answer,
+                        approverNonce: bin(p.request.answer.approverNonce),
+                      },
+                    }
+                  : {}),
+              },
+            }
+          : {}),
       };
       return pending;
     },
@@ -149,11 +204,27 @@ export function deviceSyncStore(repository: BudgetRepository): SyncStore & {
           signSecret: b64(pending.secrets.signSecret),
           kemSecret: b64(pending.secrets.kemSecret),
           secret: b64(pending.secret),
+          ...(pending.request
+            ? {
+                request: {
+                  id: pending.request.id,
+                  ...(pending.request.answer
+                    ? {
+                        answer: {
+                          ...pending.request.answer,
+                          approverNonce: b64(pending.request.answer.approverNonce),
+                        },
+                      }
+                    : {}),
+                },
+              }
+            : {}),
         }),
       );
     },
 
     async forget() {
+      owner = null;
       await repository.open();
       await repository.writeSyncState(null);
       await secureStorage.remove(SECRETS_KEY);

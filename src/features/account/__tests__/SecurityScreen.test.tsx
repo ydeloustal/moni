@@ -1,0 +1,127 @@
+/** Security page: lock settings always; 2FA, devices, password and recovery code once signed in. */
+import { fireEvent, screen, waitFor } from '@testing-library/react-native';
+import { renderWithProviders } from '@/test/render';
+import { SecurityScreen } from '../screens/SecurityScreen';
+import * as auth from '../services/authService';
+import * as sync from '../services/syncService';
+
+jest.mock('expo-router', () => ({ router: { push: jest.fn(), back: jest.fn() } }));
+jest.mock('@/features/lock/components/LockSettings', () => {
+  const { Text } = jest.requireActual('react-native');
+  return { LockSettings: () => <Text>Réglages du verrouillage</Text> };
+});
+jest.mock('@/features/transfer/components/QrCode', () => ({ QrCode: () => null }));
+jest.mock('@/services/backend/config', () => ({ accountsEnabled: true, backendConfig: {} }));
+jest.mock('../services/authService', () => ({
+  AuthError: class AuthError extends Error {},
+  ReauthenticationNeeded: class ReauthenticationNeeded extends Error {},
+  currentStep: jest.fn(),
+  twoFactorStatus: jest.fn(),
+  startTotpSetup: jest.fn(),
+  finishTotpSetup: jest.fn(),
+  createRecoveryCodes: jest.fn(),
+  disableTwoFactor: jest.fn(),
+  changePassword: jest.fn(),
+  verifyTotp: jest.fn(),
+  recoverTwoFactor: jest.fn(),
+}));
+jest.mock('../services/syncService', () => ({
+  syncStatus: jest.fn(),
+  listDevices: jest.fn(),
+  revokeDevice: jest.fn(),
+  renewRecoveryCode: jest.fn(),
+  resealAfterPasswordChange: jest.fn(),
+  incomingDeviceRequests: jest.fn(),
+  approveDeviceRequest: jest.fn(),
+  declineDeviceRequest: jest.fn(),
+}));
+
+const mocked = <T,>(fn: T) => fn as unknown as jest.Mock;
+const signedIn = { kind: 'signed-in', email: 'a@moni.test', userId: 'u1', passwordAccount: true };
+const day = Date.UTC(2026, 11, 14);
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mocked(auth.currentStep).mockResolvedValue(signedIn);
+  mocked(auth.twoFactorStatus).mockResolvedValue({ enabled: false, recoveryCodesLeft: 0 });
+  mocked(sync.syncStatus).mockResolvedValue({ linked: true, devices: 2 });
+  mocked(sync.incomingDeviceRequests).mockResolvedValue([]);
+  mocked(sync.listDevices).mockResolvedValue([
+    { deviceId: 'aa', active: true, addedBy: 'genesis', addedAt: day, thisDevice: true },
+    { deviceId: 'bb', active: true, addedBy: 'recovery', addedAt: day, thisDevice: false },
+    { deviceId: 'cc', active: false, addedBy: 'device', addedAt: day, thisDevice: false },
+  ]);
+});
+
+describe('Security page', () => {
+  it('shows only the lock settings when signed out, with a way to the account', async () => {
+    mocked(auth.currentStep).mockResolvedValue({ kind: 'signed-out' });
+    await renderWithProviders(<SecurityScreen />);
+    expect(screen.getByText('Réglages du verrouillage')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Ouvrir mon compte' })).toBeTruthy();
+    expect(screen.queryByText('Appareils')).toBeNull();
+  });
+
+  it('lists the devices and removes another one after confirmation', async () => {
+    mocked(sync.revokeDevice).mockResolvedValue(undefined);
+    await renderWithProviders(<SecurityScreen />);
+    expect(await screen.findByText('Cet appareil')).toBeTruthy();
+    expect(screen.getByText('1 appareil retiré.')).toBeTruthy();
+    const revoke = screen.getAllByTestId('device-revoke');
+    expect(revoke).toHaveLength(1);
+    await fireEvent.press(revoke[0]);
+    await fireEvent.press(await screen.findByTestId('confirm-accept'));
+    await waitFor(() => expect(sync.revokeDevice).toHaveBeenCalledWith('bb'));
+  });
+
+  it('turns 2FA on and shows the 10 recovery codes once', async () => {
+    const codes = Array.from({ length: 10 }, (_, i) => `AAAA-BBBB-CCCC-DDD${i}`);
+    mocked(auth.startTotpSetup).mockResolvedValue({
+      factorId: 'f',
+      uri: 'otpauth://x',
+      secret: 'S',
+    });
+    mocked(auth.finishTotpSetup).mockResolvedValue(codes);
+    await renderWithProviders(<SecurityScreen />);
+    await fireEvent.press(await screen.findByTestId('two-factor-enable'));
+    await fireEvent.changeText(
+      await screen.findByLabelText('Code à 6 chiffres de l’application'),
+      '123456',
+    );
+    await fireEvent.press(screen.getByTestId('totp-enable'));
+    await waitFor(() => expect(screen.getAllByTestId('mfa-recovery-code')).toHaveLength(10));
+    expect(auth.finishTotpSetup).toHaveBeenCalledWith('f', '123456');
+  });
+
+  it('tells an older account with 2FA that it can now turn it off', async () => {
+    mocked(auth.twoFactorStatus).mockResolvedValue({ enabled: true, recoveryCodesLeft: 0 });
+    mocked(auth.disableTwoFactor).mockResolvedValue(undefined);
+    await renderWithProviders(<SecurityScreen />);
+    expect(await screen.findByText(/désormais facultative/)).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('two-factor-disable'));
+    await fireEvent.press(await screen.findByTestId('confirm-accept'));
+    await waitFor(() => expect(auth.disableTwoFactor).toHaveBeenCalled());
+  });
+
+  it('changes the password and seals the recovery key again', async () => {
+    const keys = { oldWrapKey: new Uint8Array(32), newWrapKey: new Uint8Array(32).fill(1) };
+    mocked(auth.changePassword).mockResolvedValue(keys);
+    mocked(sync.resealAfterPasswordChange).mockResolvedValue({});
+    await renderWithProviders(<SecurityScreen />);
+    await fireEvent.changeText(await screen.findByLabelText('Mot de passe actuel'), 'Fictif-2026');
+    await fireEvent.changeText(screen.getByLabelText('Nouveau mot de passe'), 'Nouveau-2027');
+    await fireEvent.press(screen.getByTestId('password-change'));
+    expect(await screen.findByText('Mot de passe changé.')).toBeTruthy();
+    expect(sync.resealAfterPasswordChange).toHaveBeenCalledWith(keys.oldWrapKey, keys.newWrapKey);
+  });
+
+  it('creates a new recovery code, shown once', async () => {
+    mocked(sync.renewRecoveryCode).mockResolvedValue({ recoveryCode: 'WXYZ-1234' });
+    await renderWithProviders(<SecurityScreen />);
+    await fireEvent.press(
+      await screen.findByRole('button', { name: 'Créer un nouveau code de secours' }),
+    );
+    await fireEvent.press(await screen.findByTestId('confirm-accept'));
+    await waitFor(() => expect(screen.getByTestId('recovery-code')).toHaveTextContent('WXYZ 1234'));
+  });
+});

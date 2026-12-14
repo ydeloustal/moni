@@ -1,57 +1,91 @@
-/** Signed in: activate the sync, join it from a new device, sync, add a device, delete the account. */
+/**
+ * Signed in: the sync sets itself up (account created on the first device, password or request to another
+ * device on a new one), then runs on its own. This panel only shows what needs the user: a recovery code to
+ * note, a new device to allow, a way to bring the key to this device. The rest is in Security.
+ */
+import { router } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { View } from 'react-native';
 import {
   AppText,
   Banner,
   Button,
   Card,
-  Checkbox,
   Divider,
+  ListRow,
   LoadingState,
-  Row,
   Stack,
-  TextField,
   useConfirm,
 } from '@/components';
-import { QrCode } from '@/features/transfer/components/QrCode';
 import { QrScanner } from '@/features/transfer/components/QrScanner';
 import { space } from '@/theme';
-import { signOut, type AuthStep } from '../services/authService';
+import type { AuthStep } from '../services/authService';
 import {
   approvePairing,
-  completePairing,
-  createPairingOffer,
   deleteAccount,
-  enableSync,
-  restoreWithCode,
-  syncNow,
+  setUpSync,
+  signOutAndForget,
   syncStatus,
-  type SyncOutcome,
-  type SyncStatus,
+  type SyncSetup,
 } from '../services/syncService';
-import { useAction } from './useAction';
+import { DeviceRequestsCard } from './DeviceRequestsCard';
+import { JoinCard } from './JoinCard';
+import { RecoveryCodeCard } from './RecoveryCodeCard';
+import { describeError, useAction } from './useAction';
 
 export function SyncPanel({ email, onStep }: { email: string; onStep: (step: AuthStep) => void }) {
-  const [status, setStatus] = useState<SyncStatus | null>(null);
+  const [setup, setSetup] = useState<SyncSetup | null>(null);
+  const [devices, setDevices] = useState<number | null>(null);
   const [recoveryCode, setRecoveryCode] = useState<string | null>(null);
-  const { busy, error, run } = useAction();
+  const { error, run } = useAction();
   const confirm = useConfirm();
 
-  const refresh = useCallback(async () => {
-    const next = await run(() => syncStatus());
-    if (next) setStatus(next);
-  }, [run]);
+  const [round, setRound] = useState(0);
+  const [setupError, setSetupError] = useState<string | null>(null);
+  const start = useCallback(() => {
+    setSetupError(null);
+    setRound(r => r + 1);
+  }, []);
 
+  // Runs at mount and after each change (joined, device added): links this device when it can.
   useEffect(() => {
     let alive = true;
-    void syncStatus()
-      .then(next => alive && setStatus(next))
-      .catch(() => alive && void refresh());
+    setUpSync()
+      .then(async result => {
+        if (!alive) return;
+        setSetup(result);
+        if (result.kind !== 'ready') return;
+        if (result.recoveryCode) setRecoveryCode(result.recoveryCode);
+        const status = await syncStatus().catch(() => null);
+        if (alive && status?.linked) setDevices(status.devices);
+      })
+      .catch(failure => alive && setSetupError(describeError(failure)));
     return () => {
       alive = false;
     };
-  }, [refresh]);
+  }, [round]);
+
+  const joined = useCallback(
+    (result: { recoveryCode?: string }) => {
+      if (result.recoveryCode) setRecoveryCode(result.recoveryCode);
+      start();
+    },
+    [start],
+  );
+
+  async function signOut() {
+    const ok = await confirm({
+      title: 'Se déconnecter ?',
+      message:
+        'Cet appareil quitte la synchronisation. Ton budget reste ici ; tes autres appareils ne sont pas touchés.',
+      confirmLabel: 'Se déconnecter',
+    });
+    if (!ok) return;
+    const done = await run(async () => {
+      await signOutAndForget();
+      return true;
+    });
+    if (done) onStep({ kind: 'signed-out' });
+  }
 
   async function remove() {
     const first = await confirm({
@@ -71,7 +105,7 @@ export function SyncPanel({ email, onStep }: { email: string; onStep: (step: Aut
     if (!second) return;
     const done = await run(async () => {
       await deleteAccount();
-      await signOut();
+      await signOutAndForget();
       return true;
     });
     if (done) onStep({ kind: 'signed-out' });
@@ -80,33 +114,39 @@ export function SyncPanel({ email, onStep }: { email: string; onStep: (step: Aut
   let body;
   if (recoveryCode) {
     body = <RecoveryCodeCard code={recoveryCode} onDone={() => setRecoveryCode(null)} />;
-  } else if (!status) {
-    body = error ? null : <LoadingState label="Connexion au compte…" />;
-  } else if (status.linked) {
-    body = <LinkedCard devices={status.devices} onChanged={refresh} />;
-  } else if (!status.accountOnServer) {
-    body = (
-      <Card
-        title="Activer la synchronisation"
-        subtitle="Ton budget actuel est chiffré sur cet appareil, puis envoyé. Seuls tes appareils peuvent le lire."
-      >
-        <Button
-          kind="primary"
-          label="Activer"
-          busy={busy}
-          onPress={() =>
-            void run(() => enableSync()).then(result => {
-              if (!result) return;
-              setRecoveryCode(result.recoveryCode);
-              void refresh();
-            })
-          }
-          testID="sync-enable"
-        />
-      </Card>
+  } else if (!setup) {
+    body = setupError ? (
+      <>
+        <Banner tone="bad" title={setupError} />
+        <Button label="Réessayer" onPress={start} />
+      </>
+    ) : (
+      <LoadingState label="Préparation de la synchronisation…" />
     );
+  } else if (setup.kind === 'needs-device') {
+    body = <JoinCard email={email} passwordAccount={setup.passwordAccount} onJoined={joined} />;
   } else {
-    body = <JoinCard onJoined={refresh} />;
+    body = (
+      <>
+        <Card
+          title="Synchronisation activée"
+          subtitle={
+            devices
+              ? `Ton budget est chiffré sur tes ${devices > 1 ? `${devices} appareils` : 'appareils'} et se synchronise tout seul.`
+              : 'Ton budget est chiffré sur tes appareils et se synchronise tout seul.'
+          }
+        >
+          <ListRow
+            title="Sécurité et appareils"
+            subtitle="Appareils connectés, double authentification, mot de passe, code de secours"
+            onPress={() => router.push('/security')}
+          />
+          <Divider />
+          <QrPairing onAdded={start} />
+        </Card>
+        <DeviceRequestsCard onChanged={start} />
+      </>
+    );
   }
 
   return (
@@ -120,10 +160,7 @@ export function SyncPanel({ email, onStep }: { email: string; onStep: (step: Aut
       {body}
       <Card title="Compte" subtitle={email}>
         <Stack gap={space.sm}>
-          <Button
-            label="Se déconnecter"
-            onPress={() => void run(() => signOut()).then(() => onStep({ kind: 'signed-out' }))}
-          />
+          <Button label="Se déconnecter" onPress={() => void signOut()} testID="account-sign-out" />
           <Button
             kind="danger"
             icon="trash"
@@ -136,118 +173,11 @@ export function SyncPanel({ email, onStep }: { email: string; onStep: (step: Aut
   );
 }
 
-function RecoveryCodeCard({ code, onDone }: { code: string; onDone: () => void }) {
-  const [noted, setNoted] = useState(false);
-  return (
-    <Card
-      title="Ton code de secours"
-      subtitle="Il permet de retrouver ton budget si tu perds tous tes appareils. Moni ne le connaît pas et ne pourra jamais te le redonner."
-    >
-      <Stack gap={space.md}>
-        <AppText variant="title" selectable align="center" testID="recovery-code">
-          {code.match(/.{1,4}/g)?.join(' ')}
-        </AppText>
-        <AppText variant="caption" tone="muted">
-          Note-le sur papier ou dans un gestionnaire de mots de passe. Sans lui, et sans autre
-          appareil connecté, tes données synchronisées seraient perdues.
-        </AppText>
-        <Row style={{ alignItems: 'center', gap: space.sm }}>
-          <Checkbox label="J’ai noté mon code de secours" checked={noted} onChange={setNoted} />
-          <AppText tone="ink2">J’ai noté mon code de secours</AppText>
-        </Row>
-        <Button kind="primary" label="Terminé" disabled={!noted} onPress={onDone} />
-      </Stack>
-    </Card>
-  );
-}
-
-function JoinCard({ onJoined }: { onJoined: () => void }) {
-  const [mode, setMode] = useState<'choose' | 'code' | 'qr'>('choose');
-  const [code, setCode] = useState('');
-  const [offer, setOffer] = useState<string | null>(null);
-  const { busy, error, run } = useAction();
-
-  useEffect(() => {
-    if (mode !== 'qr') return;
-    let alive = true;
-    void run(() => createPairingOffer()).then(value => alive && value && setOffer(value));
-    // Waits for the other device's approval.
-    const timer = setInterval(() => {
-      void completePairing()
-        .then(result => {
-          if (alive && result === 'paired') onJoined();
-        })
-        .catch(() => undefined);
-    }, 3000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, [mode, run, onJoined]);
-
-  return (
-    <Card
-      title="Retrouver ton budget"
-      subtitle="Ton compte est déjà synchronisé sur un autre appareil. Pour lire ses données, cet appareil a besoin de la clé."
-    >
-      <Stack gap={space.md}>
-        {mode === 'choose' ? (
-          <>
-            <Button
-              kind="primary"
-              label="J’ai un autre appareil connecté"
-              onPress={() => setMode('qr')}
-            />
-            <Button label="J’ai mon code de secours" onPress={() => setMode('code')} />
-            <AppText variant="caption" tone="muted">
-              Le budget de cet appareil sera fusionné avec celui du compte.
-            </AppText>
-          </>
-        ) : null}
-        {mode === 'code' ? (
-          <>
-            <TextField
-              label="Code de secours"
-              value={code}
-              onChangeText={setCode}
-              autoCapitalize="characters"
-              autoCorrect={false}
-            />
-            <Button
-              kind="primary"
-              label="Restaurer"
-              busy={busy}
-              onPress={() => void run(() => restoreWithCode(code)).then(() => onJoined())}
-              testID="sync-restore"
-            />
-          </>
-        ) : null}
-        {mode === 'qr' ? (
-          <>
-            <AppText tone="ink2">
-              Sur ton autre appareil : Réglages → Compte Moni → Ajouter un appareil, puis scanne ce
-              code.
-            </AppText>
-            <View style={{ alignItems: 'center' }}>
-              {offer ? <QrCode value={offer} size={240} label="QR code d’appairage" /> : null}
-            </View>
-            <LoadingState label="En attente de l’autre appareil…" />
-          </>
-        ) : null}
-        {error ? <Banner tone="bad" title={error} /> : null}
-        {mode !== 'choose' ? (
-          <Button kind="ghost" label="Retour" onPress={() => setMode('choose')} />
-        ) : null}
-      </Stack>
-    </Card>
-  );
-}
-
-function LinkedCard({ devices, onChanged }: { devices: number; onChanged: () => void }) {
-  const [last, setLast] = useState<SyncOutcome | null>(null);
+/** Advanced: adds a device that shows a pairing QR code (the request with a code is the usual way). */
+function QrPairing({ onAdded }: { onAdded: () => void }) {
   const [scanning, setScanning] = useState(false);
   const [added, setAdded] = useState(false);
-  const { busy, error, run } = useAction();
+  const { error, run } = useAction();
   const confirm = useConfirm();
 
   async function scanned(data: string) {
@@ -259,49 +189,29 @@ function LinkedCard({ devices, onChanged }: { devices: number; onChanged: () => 
       confirmLabel: 'Ajouter',
     });
     if (!ok) return;
-    const done = await run(() => approvePairing(data));
-    if (done) {
+    if (await run(() => approvePairing(data))) {
       setAdded(true);
-      onChanged();
+      onAdded();
     }
   }
 
   return (
-    <Card
-      title="Synchronisation activée"
-      subtitle={`${devices} appareil${devices > 1 ? 's' : ''} connecté${devices > 1 ? 's' : ''}.`}
-    >
-      <Stack gap={space.md}>
+    <Stack gap={space.sm}>
+      {scanning ? (
+        <>
+          <QrScanner onScan={data => void scanned(data)} />
+          <Button kind="ghost" label="Annuler" onPress={() => setScanning(false)} />
+        </>
+      ) : (
         <Button
-          kind="primary"
-          icon="repeat"
-          label="Synchroniser maintenant"
-          busy={busy}
-          onPress={() => void run(() => syncNow()).then(result => result && setLast(result))}
-          testID="sync-now"
+          kind="ghost"
+          icon="camera"
+          label="Ajouter un appareil par QR code"
+          onPress={() => setScanning(true)}
         />
-        {last ? (
-          <Banner
-            tone={last.conflicts > 0 ? 'warn' : 'good'}
-            title={
-              last.conflicts > 0
-                ? `${last.conflicts} modification${last.conflicts > 1 ? 's' : ''} en conflit : la version du compte a été gardée.`
-                : 'Ton budget est à jour.'
-            }
-          />
-        ) : null}
-        <Divider />
-        {scanning ? (
-          <>
-            <QrScanner onScan={data => void scanned(data)} />
-            <Button kind="ghost" label="Annuler" onPress={() => setScanning(false)} />
-          </>
-        ) : (
-          <Button icon="camera" label="Ajouter un appareil" onPress={() => setScanning(true)} />
-        )}
-        {added ? <Banner tone="good" title="Appareil ajouté. Il va recevoir ton budget." /> : null}
-        {error ? <Banner tone="bad" title={error} /> : null}
-      </Stack>
-    </Card>
+      )}
+      {added ? <Banner tone="good" title="Appareil ajouté. Il va recevoir ton budget." /> : null}
+      {error ? <Banner tone="bad" title={error} /> : null}
+    </Stack>
   );
 }
