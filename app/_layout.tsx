@@ -11,18 +11,25 @@ import * as SplashScreen from 'expo-splash-screen';
 import Stack from 'expo-router/stack';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useMemo } from 'react';
-import { AppState } from 'react-native';
+import { AppState, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { ConfirmProvider, LoadingState } from '@/components';
+import { ConfirmProvider, HeaderHomeBack, LoadingState, UpdateBanner } from '@/components';
 import { useLayout } from '@/hooks/useLayout';
 import { useAccountAutoSync } from '@/features/account/useAccountAutoSync';
 import { StartupError } from '@/features/app/StartupError';
 import { LockGate } from '@/features/lock/components/LockGate';
+import { SettingsHeaderActions } from '@/features/settings/components/SettingsHeaderActions';
 import { useStoreSnapshot } from '@/hooks/useBudget';
 import { cleanupExports } from '@/services/files/files';
 import { registerServiceWorker } from '@/services/pwa/registerServiceWorker';
 import { budgetStore } from '@/services/store/instance';
 import { fontFor, ThemeProvider, useTheme } from '@/theme';
+
+/**
+ * A page opened directly (web link, reload) gets the tabs below it: its back button and the browser's lead to
+ * the dashboard instead of a dead end.
+ */
+export const unstable_settings = { anchor: '(tabs)' };
 
 void SplashScreen.preventAutoHideAsync().catch(() => undefined);
 registerServiceWorker();
@@ -41,6 +48,7 @@ const MODALS = [
 ] as const;
 const PAGES: Record<string, string> = {
   settings: 'Réglages',
+  security: 'Sécurité',
   categories: 'Catégories',
   subscriptions: 'Abonnements',
   rates: 'Taux des livrets',
@@ -113,9 +121,21 @@ function AppShell() {
           />
         ))}
         {Object.entries(PAGES).map(([name, title]) => (
-          <Stack.Screen key={name} name={name} options={{ title }} />
+          <Stack.Screen
+            key={name}
+            name={name}
+            options={({ navigation }: { navigation: { canGoBack: () => boolean } }) => ({
+              title,
+              // Nothing to go back to: the back button leads to the dashboard.
+              headerLeft: navigation.canGoBack() ? undefined : () => <HeaderHomeBack />,
+              headerRight: name === 'settings' ? () => <SettingsHeaderActions /> : undefined,
+            })}
+          />
         ))}
-        <Stack.Screen name="+not-found" options={{ title: 'Page introuvable' }} />
+        <Stack.Screen
+          name="+not-found"
+          options={{ title: 'Page introuvable', headerLeft: () => <HeaderHomeBack /> }}
+        />
       </Stack>
     );
   }
@@ -123,7 +143,10 @@ function AppShell() {
   return (
     <NavigationTheme value={navigationTheme}>
       <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
-      <LockGate>{content}</LockGate>
+      <View style={{ flex: 1 }}>
+        <LockGate>{content}</LockGate>
+        <UpdateBanner />
+      </View>
     </NavigationTheme>
   );
 }

@@ -7,6 +7,7 @@ import { Checkbox } from '../Checkbox';
 import { useConfirm } from '../ConfirmDialog';
 import { Segmented } from '../Segmented';
 import { TextField } from '../TextField';
+import { Toggle } from '../Toggle';
 
 describe('Button', () => {
   it('is an accessible button that calls onPress', async () => {
@@ -97,5 +98,17 @@ describe('Confirmation dialog', () => {
   it('renders arbitrary children', async () => {
     await renderWithProviders(<Text>ok</Text>);
     expect(screen.getByText('ok')).toBeOnTheScreen();
+  });
+});
+
+describe('Toggle', () => {
+  it('calls onChange once per press, with the new value', async () => {
+    const onChange = jest.fn();
+    await renderWithProviders(
+      <Toggle label="Verrouillage par code" value={false} onChange={onChange} />,
+    );
+    await fireEvent.press(screen.getByRole('switch', { name: 'Verrouillage par code' }));
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenCalledWith(true);
   });
 });

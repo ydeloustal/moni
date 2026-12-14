@@ -5,19 +5,49 @@ import {
   createPinRecord,
   needsRehash,
   NO_THROTTLE,
+  parseAutoLockDelay,
   parsePinRecord,
   parseThrottle,
   recordFailure,
   remainingWait,
   verifyPin,
+  type AutoLockDelay,
   type Throttle,
 } from '../domain/pin';
+import { clearUnlockSession } from './unlockSession';
 
 const KEYS = {
   pin: 'moni.lock.pin.v1',
   throttle: 'moni.lock.throttle.v1',
   biometrics: 'moni.lock.biometrics.v1',
+  autoLock: 'moni.lock.autolock.v1',
 } as const;
+
+type Listener = () => void;
+const changeListeners = new Set<Listener>();
+const lockListeners = new Set<Listener>();
+
+/** Called after any change of the lock settings (PIN added or removed, delay, biometrics). */
+export function subscribeLockChanges(listener: Listener): () => void {
+  changeListeners.add(listener);
+  return () => void changeListeners.delete(listener);
+}
+
+function changed() {
+  for (const listener of [...changeListeners]) listener();
+}
+
+/** Called when the user asks to lock now (the lock gate listens). */
+export function subscribeLockRequests(listener: Listener): () => void {
+  lockListeners.add(listener);
+  return () => void lockListeners.delete(listener);
+}
+
+/** "Verrouiller maintenant": forgets the tab's unlocked state and shows the lock screen. */
+export function lockNow(): void {
+  clearUnlockSession();
+  for (const listener of [...lockListeners]) listener();
+}
 
 export async function hasPin(): Promise<boolean> {
   return parsePinRecord(await secureStorage.get(KEYS.pin)) !== null;
@@ -27,6 +57,7 @@ export async function setPin(pin: string): Promise<void> {
   const record = await createPinRecord(pin, randomBytes);
   await secureStorage.set(KEYS.pin, JSON.stringify(record));
   await secureStorage.set(KEYS.throttle, JSON.stringify(NO_THROTTLE));
+  changed();
 }
 
 export async function getThrottle(): Promise<Throttle> {
@@ -56,6 +87,17 @@ export async function checkPin(pin: string, now = Date.now()): Promise<PinCheck>
   return { ok: false, waitMs: remainingWait(next, now), failures: next.failures };
 }
 
+/** Turns the lock off: the current PIN is required (same waiting times as the lock screen). */
+export async function removePin(pin: string, now = Date.now()): Promise<PinCheck> {
+  const result = await checkPin(pin, now);
+  if (!result.ok) return result;
+  await secureStorage.remove(KEYS.pin);
+  await secureStorage.remove(KEYS.throttle);
+  clearUnlockSession();
+  changed();
+  return result;
+}
+
 export async function resetThrottle(): Promise<void> {
   await secureStorage.set(KEYS.throttle, JSON.stringify(NO_THROTTLE));
 }
@@ -67,9 +109,22 @@ export async function isBiometricsEnabled(): Promise<boolean> {
 
 export async function setBiometricsEnabled(enabled: boolean): Promise<void> {
   await secureStorage.set(KEYS.biometrics, enabled ? 'on' : 'off');
+  changed();
+}
+
+/** Automatic lock delay; installations made before this setting get the default (5 minutes). */
+export async function getAutoLockDelay(): Promise<AutoLockDelay> {
+  return parseAutoLockDelay(await secureStorage.get(KEYS.autoLock));
+}
+
+export async function setAutoLockDelay(delay: AutoLockDelay): Promise<void> {
+  await secureStorage.set(KEYS.autoLock, String(delay));
+  changed();
 }
 
 /** Removes the PIN (forgotten PIN: only together with erasing all data). */
 export async function clearLock(): Promise<void> {
   await Promise.all(Object.values(KEYS).map(k => secureStorage.remove(k)));
+  clearUnlockSession();
+  changed();
 }

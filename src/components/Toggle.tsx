@@ -32,13 +32,15 @@ export function Toggle({
           </AppText>
         ) : null}
       </View>
-      <Switch
-        value={value}
-        onValueChange={onChange}
-        trackColor={{ true: c.good, false: c.lineStrong }}
-        thumbColor={c.surface}
-        aria-hidden
-      />
+      {/* The row handles the press: on the web a click on the switch would otherwise fire twice. */}
+      <View pointerEvents="none">
+        <Switch
+          value={value}
+          trackColor={{ true: c.good, false: c.lineStrong }}
+          thumbColor={c.surface}
+          aria-hidden
+        />
+      </View>
     </Pressable>
   );
 }
