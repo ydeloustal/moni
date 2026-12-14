@@ -287,12 +287,12 @@
       "template": {
         "confirmation": {
           "subject": "Ton code Moni",
-          "content_path": "./supabase/templates/confirmation.html"
+          "content_path": "./supabase/templates/confirmation.html",
         },
         "recovery": {
           "subject": "Ton code pour changer de mot de passe Moni",
-          "content_path": "./supabase/templates/recovery.html"
-        }
+          "content_path": "./supabase/templates/recovery.html",
+        },
       },
 
       // Uncomment to customize notification email template
@@ -300,8 +300,8 @@
         "password_changed": {
           "enabled": true,
           "subject": "Ton mot de passe Moni a changé",
-          "content_path": "./supabase/templates/password_changed.html"
-        }
+          "content_path": "./supabase/templates/password_changed.html",
+        },
       },
     },
 
