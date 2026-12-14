@@ -144,3 +144,10 @@ Contrats entre A et B :
   428 tests OK. Points remontés : course dans `syncNow` (lecture puis `replaceAll` après le réseau) → transmis à B1 ;
   à brancher à l'intégration : `requestAccountSync()`/`restartAccountSync()` dans les écrans, placer `SyncIndicator`,
   vérifier qu'un `replaceAll` issu de la synchro ne relance pas une synchro inutile.
+- Agent A terminé et intégré (`7ccd3b9`) : PIN facultatif (code existant conservé), délai 0/1/5/15/60 min (défaut
+  5 min), « Verrouiller maintenant », session Web en `sessionStorage` (`{v, until}` seulement, ≤ 1 h), ancre `(tabs)`
+  + « Accueil » quand l'historique est vide, Réglages réorganisés (Sécurité, Compte, Mes données avec QR, Budget…),
+  bandeau « Nouvelle version disponible » (sw.js sans skipWaiting automatique). Après fusion : tsc, lint OK,
+  454 tests OK. `app/security.tsx` est provisoire (remplacé par celui de B1). À reprendre à l'intégration :
+  `TransferReceiveScreen` (`router.replace('/')` → `goHome()`), `CategoryScreen` (retour vers `/categories`),
+  `CAHIER_DES_CHARGES.md` (« verrouillage après une minute »), « Effacer toutes mes données » garde le code.
