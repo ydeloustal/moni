@@ -1,12 +1,12 @@
 # Mentions légales et conditions d'utilisation de Moni
 
-_Dernière mise à jour : 6 novembre 2026_
+_Dernière mise à jour : 10 décembre 2026_
 
 ## 1. Éditeur
 
 Moni est éditée par **Yoan Deloustal**, à titre non professionnel (particulier), sans but lucratif.
 
-- Contact : yoandeloustal45@gmail.com
+- Contact : contact@ydeloustal.fr
 - Directeur de la publication : Yoan Deloustal
 
 Pour la version web, l'éditeur fait usage de la faculté prévue à l'article 1-1, II de la loi n° 2004-575 du 21 juin
@@ -15,7 +15,9 @@ ci-dessous, qui ne peut les révéler que dans les conditions prévues par la lo
 
 ## 2. Hébergement et distribution
 
-- **Version web** : [nom de l'hébergeur, adresse, téléphone — à compléter avant la mise en ligne].
+- **Version web** (https://moni.ydeloustal.fr) : hébergée sur un serveur loué à **PulseHeberg**, société par
+  actions simplifiée, RCS Toulon 824 070 619, 9 boulevard de Strasbourg, 83000 Toulon, France. Téléphone :
+  +33 (0)4 22 14 13 60. Le serveur est situé à Nice (France) et administré par l'éditeur.
 - **Applications Android et iOS** : distribuées par Google Play (Google Ireland Limited, Gordon House, Barrow
   Street, Dublin 4, Irlande) et l'App Store (Apple Distribution International Ltd., Hollyhill Industrial Estate,
   Hollyhill, Cork, Irlande).
@@ -76,8 +78,10 @@ s'applique pas en cas de faute lourde ou intentionnelle de l'éditeur.
 
 ## 7. Données personnelles
 
-Moni ne collecte aucune donnée : voir la [politique de confidentialité](PRIVACY_POLICY.md). Si tu écris à
-l'adresse de contact, ton adresse e-mail et ton message servent uniquement à te répondre.
+Moni ne collecte aucune donnée : voir la [politique de confidentialité](PRIVACY_POLICY.md). Comme tout site, le
+serveur qui distribue la version web enregistre des journaux de connexion techniques, conservés environ 14 jours,
+sans aucune donnée de budget ni statistique de fréquentation (détails dans la politique de confidentialité). Si tu écris à l'adresse de contact, ton adresse e-mail et ton
+message servent uniquement à te répondre.
 
 ## 8. Droit applicable et litiges
 
