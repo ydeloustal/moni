@@ -1,0 +1,373 @@
+/**
+ * Security round of the sync (docs/SECURITE.md): recovery key sealed by the password, new recovery code,
+ * device revocation with key rotation, leaving the account, device requests with a 6-digit code.
+ * Production rules (one account per user). Fictitious data only.
+ * @jest-environment node
+ */
+import { utf8 } from '@/features/sync/domain/crypto/bytes';
+import { decodeDeviceRecord, encodeDeviceRecord } from '@/features/sync/domain/crypto/deviceKeys';
+import { openVersion, parseVersion } from '@/features/sync/domain/crypto/envelope';
+import { SyncCryptoError } from '@/features/sync/domain/crypto/errors';
+import { parseKeyWrap, RecipientKind } from '@/features/sync/domain/crypto/keyWrap';
+import { derivePasswordKeys } from '@/features/sync/domain/crypto/passwordKeys';
+import { createSyncClient, DRAFT_PROTOCOL_ACK } from '@/features/sync/services/syncClient';
+import { memorySyncStore, type SyncStore } from '@/features/sync/services/syncStore';
+import type { SyncTransport } from '@/features/sync/services/transport';
+import type { BudgetState } from '@/types/domain';
+import { fictitiousBudget, fictitiousTx, FICTITIOUS_MARKER } from '../fictitiousBudget';
+import { createDevSyncServer, storeContains, type DevSyncServer } from '../handler';
+
+const TODAY = '2026-12-14';
+const SERVER_ID = 'moni-sync-test';
+const FAST = { N: 2 ** 4, r: 8, p: 1 };
+
+function seededRandom(seed: number) {
+  let x = seed;
+  return (length: number) =>
+    Uint8Array.from({ length }, () => {
+      x = (x * 1103515245 + 12345) >>> 0;
+      return (x >>> 16) & 0xff;
+    });
+}
+
+const roundTrip = <T>(value: T): T =>
+  value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T);
+
+const as =
+  (server: DevSyncServer, userId: string): SyncTransport =>
+  async request =>
+    roundTrip(await server.handle(roundTrip(request), { userId }));
+
+function setup() {
+  let clock = Date.UTC(2026, 11, 14, 9);
+  const now = () => clock;
+  const server = createDevSyncServer({
+    serverId: SERVER_ID,
+    random: seededRandom(1),
+    now,
+    requireUser: true,
+  });
+  const client = (seed: number, userId = 'alice', store: SyncStore = memorySyncStore()) =>
+    createSyncClient({
+      transport: as(server, userId),
+      store,
+      serverId: SERVER_ID,
+      random: seededRandom(seed),
+      now,
+      acknowledge: DRAFT_PROTOCOL_ACK,
+    });
+  return { server, client, advance: (ms: number) => (clock += ms) };
+}
+
+const withTx = (state: BudgetState, id: string, name: string, amount: number) => ({
+  ...state,
+  txs: [...state.txs, fictitiousTx(id, name, amount, TODAY)],
+});
+
+const keys = (password: string) => derivePasswordKeys('alice@moni.test', password, FAST);
+const account = (server: DevSyncServer) => [...server.store.accounts.values()][0];
+
+describe('recovery key sealed by the password', () => {
+  it('lets a new device of the same user join with the password only', async () => {
+    const { server, client } = setup();
+    const { wrapKey } = await keys('Fictif-2026');
+    const phone = client(11);
+    const budget = fictitiousBudget(TODAY);
+    await phone.createAccount(budget, { sealWith: wrapKey });
+    await phone.sync(withTx(budget, 'p-1', 'Pain', 250), TODAY);
+
+    const newPhone = client(22);
+    expect(await newPhone.joinWithPassword(wrapKey)).toBe('joined');
+    const restored = await newPhone.sync(null, TODAY);
+    expect(restored.state.txs.map(t => t.id)).toEqual(['f-courses', 'p-1']);
+    expect(account(server).recoverySeal).toHaveLength(84);
+    expect(storeContains(server.store, utf8(FICTITIOUS_MARKER))).toBe(false);
+    const devices = await newPhone.devices();
+    expect(devices.map(d => [d.addedBy, d.thisDevice])).toEqual([
+      ['genesis', false],
+      ['recovery', true],
+    ]);
+  });
+
+  it('refuses another password, another user and an account without seal', async () => {
+    const { client } = setup();
+    const { wrapKey } = await keys('Fictif-2026');
+    const phone = client(11);
+    await phone.createAccount(fictitiousBudget(TODAY), { sealWith: wrapKey });
+    expect(await client(22).joinWithPassword((await keys('Autre-2026')).wrapKey)).toBe(
+      'stale-seal',
+    );
+    expect(await client(23, 'bob').joinWithPassword(wrapKey)).toBe('no-account');
+    await client(24, 'carol').createAccount(fictitiousBudget(TODAY));
+    expect(await client(25, 'carol').joinWithPassword(wrapKey)).toBe('no-seal');
+  });
+
+  it('is sealed again after a password change, with the same recovery code', async () => {
+    const { client } = setup();
+    const before = await keys('Fictif-2026');
+    const after = await keys('Fictif-2027');
+    const phone = client(11);
+    const { recoveryCode } = await phone.createAccount(fictitiousBudget(TODAY), {
+      sealWith: before.wrapKey,
+    });
+    expect(await phone.resealRecovery(before.wrapKey, after.wrapKey)).toBeNull();
+    expect(await phone.recoverySealState(before.wrapKey)).toBe('stale');
+    expect(await client(22).joinWithPassword(after.wrapKey)).toBe('joined');
+    // The recovery code did not change.
+    await client(33).restoreWithRecoveryCode(recoveryCode);
+  });
+
+  it('after a forgotten password, a linked device seals a NEW recovery key', async () => {
+    const { server, client } = setup();
+    const old = await keys('Fictif-2026');
+    const fresh = await keys('Oublie-2027');
+    const phone = client(11);
+    const budget = fictitiousBudget(TODAY);
+    const { recoveryCode } = await phone.createAccount(budget, { sealWith: old.wrapKey });
+
+    // The password was reset: the seal no longer opens.
+    const laptop = client(22);
+    expect(await laptop.joinWithPassword(fresh.wrapKey)).toBe('stale-seal');
+
+    const renewed = await phone.ensureRecoverySeal(fresh.wrapKey);
+    expect(renewed?.recoveryCode).toMatch(/^([0-9A-Z]{4}-){13}[0-9A-Z]{4}$/);
+    expect(renewed?.recoveryCode).not.toBe(recoveryCode);
+    expect(await phone.ensureRecoverySeal(fresh.wrapKey)).toBeNull();
+    expect(account(server).logState.epoch).toBe(2);
+
+    // The phone writes the budget with the new key; the laptop joins with the new password.
+    await phone.sync(budget, TODAY);
+    expect(parseVersion(account(server).versions.get(2)!).header.epoch).toBe(2);
+    expect(await laptop.joinWithPassword(fresh.wrapKey)).toBe('joined');
+    expect((await laptop.sync(null, TODAY)).state).toEqual(budget);
+
+    // The old code opens nothing any more; the new one does.
+    await expect(client(44).restoreWithRecoveryCode(recoveryCode)).rejects.toMatchObject({
+      code: 'wrong-recovery-code',
+    });
+    await client(45).restoreWithRecoveryCode(renewed!.recoveryCode);
+    expect((await client(45).status()).linked).toBe(false);
+  });
+
+  it('seals the recovery code typed on a new device (older account)', async () => {
+    const { client } = setup();
+    const { wrapKey } = await keys('Fictif-2026');
+    const phone = client(11);
+    const { recoveryCode } = await phone.createAccount(fictitiousBudget(TODAY));
+    await client(22).restoreWithRecoveryCode(recoveryCode, { sealWith: wrapKey });
+    expect(await client(33).joinWithPassword(wrapKey)).toBe('joined');
+  });
+
+  it('migrates a linked device of an older account: a new code, then the seal', async () => {
+    const { client } = setup();
+    const { wrapKey } = await keys('Fictif-2026');
+    const phone = client(11);
+    const budget = fictitiousBudget(TODAY);
+    await phone.createAccount(budget);
+    expect(await phone.recoverySealState(wrapKey)).toBe('missing');
+    const renewed = await phone.ensureRecoverySeal(wrapKey);
+    expect(renewed).not.toBeNull();
+    await phone.sync(budget, TODAY);
+    const laptop = client(22);
+    expect(await laptop.joinWithPassword(wrapKey)).toBe('joined');
+    expect((await laptop.sync(null, TODAY)).state).toEqual(budget);
+  });
+});
+
+describe('device revocation', () => {
+  it('removes a device: it loses its sessions and cannot read the versions written after', async () => {
+    const { server, client } = setup();
+    const { wrapKey } = await keys('Fictif-2026');
+    const phone = client(11);
+    const tabletStore = memorySyncStore();
+    const tablet = client(22, 'alice', tabletStore);
+    const budget = fictitiousBudget(TODAY);
+    await phone.createAccount(budget, { sealWith: wrapKey });
+    await tablet.joinWithPassword(wrapKey);
+    await tablet.sync(null, TODAY);
+    const tabletId = (await tablet.status()) as { deviceId: string };
+    const tabletKeys = (await tabletStore.loadDevice())!;
+
+    await phone.revokeDevice(tabletId.deviceId);
+    const written = await phone.sync(withTx(budget, 'p-secret', 'Après retrait', 990), TODAY);
+    expect(written).toMatchObject({ uploaded: true });
+    const state = account(server).logState;
+    expect(state.epoch).toBe(2);
+    expect(state.devices[tabletId.deviceId].active).toBe(false);
+
+    // The tablet is refused at once.
+    await expect(tablet.sync(null, TODAY)).rejects.toMatchObject({ code: 'revoked' });
+    // Even with the bytes of the new version, its old data key opens nothing.
+    const head = account(server).versions.get(written.version)!;
+    expect(parseVersion(head).header.epoch).toBe(2);
+    expect(tabletKeys.dataKeys[2]).toBeUndefined();
+    const phoneId = Object.keys(state.devices).find(id => state.devices[id].addedBy === 'genesis')!;
+    expect(() =>
+      openVersion(head, {
+        accountId: tabletKeys.accountId,
+        dataKey: tabletKeys.dataKeys[1],
+        authorSignPublic: state.devices[phoneId].record.signPublic,
+      }),
+    ).toThrow(SyncCryptoError);
+    // The key of epoch 2 went to the phone and to the recovery key, never to the tablet.
+    const epoch2 = account(server)
+      .wraps.map(w => parseKeyWrap(w).header)
+      .filter(h => h.epoch === 2);
+    expect(epoch2.map(h => [h.recipientKind, Buffer.from(h.recipientId).toString('hex')])).toEqual([
+      [RecipientKind.Device, phoneId],
+      [RecipientKind.Recovery, '00'.repeat(16)],
+    ]);
+
+    const devices = await phone.devices();
+    expect(devices.find(d => d.deviceId === tabletId.deviceId)).toMatchObject({
+      active: false,
+      addedBy: 'recovery',
+    });
+  });
+
+  it('refuses to revoke this device or an unknown one', async () => {
+    const { client } = setup();
+    const phone = client(11);
+    await phone.createAccount(fictitiousBudget(TODAY));
+    const own = (await phone.status()) as { deviceId: string };
+    await expect(phone.revokeDevice(own.deviceId)).rejects.toMatchObject({ code: 'invalid-data' });
+    await expect(phone.revokeDevice('ab'.repeat(16))).rejects.toMatchObject({ code: 'not-added' });
+  });
+
+  it('lets a device leave; the next device that syncs completes the rotation', async () => {
+    const { server, client } = setup();
+    const { wrapKey } = await keys('Fictif-2026');
+    const phone = client(11);
+    const tablet = client(22);
+    const budget = fictitiousBudget(TODAY);
+    await phone.createAccount(budget, { sealWith: wrapKey });
+    await tablet.joinWithPassword(wrapKey);
+    await tablet.leave();
+    expect(account(server).logState.rotationPending).toBe(true);
+    const synced = await phone.sync(withTx(budget, 'p-2', 'Deux', 200), TODAY);
+    expect(synced.uploaded).toBe(true);
+    expect(account(server).logState).toMatchObject({ epoch: 2, rotationPending: false });
+
+    // The last device leaves too: a new device joins with the password and completes the rotation.
+    await phone.leave();
+    const laptop = client(33);
+    expect(await laptop.joinWithPassword(wrapKey)).toBe('joined');
+    const restored = await laptop.sync(null, TODAY);
+    expect(restored.state.txs.map(t => t.id)).toContain('p-2');
+    expect(account(server).logState.epoch).toBe(3);
+  });
+});
+
+describe('device requests (6-digit code)', () => {
+  async function linkedPhone(client: ReturnType<typeof setup>['client']) {
+    const phone = client(11);
+    const budget = fictitiousBudget(TODAY);
+    await phone.createAccount(budget);
+    return { phone, budget };
+  }
+
+  it('adds a device after the same code was shown on both screens', async () => {
+    const { client } = setup();
+    const { phone, budget } = await linkedPhone(client);
+    const laptop = client(22);
+    await laptop.requestDevice();
+    expect(await laptop.checkDeviceRequest()).toEqual({ state: 'waiting' });
+
+    const [seen] = await phone.deviceRequests();
+    expect(seen.code).toBeNull();
+    await expect(phone.approveDeviceRequest(seen.id)).rejects.toMatchObject({ code: 'not-ready' });
+    const onLaptop = await laptop.checkDeviceRequest();
+    expect(onLaptop.state).toBe('confirm');
+    const [ready] = await phone.deviceRequests();
+    expect(ready.code).toMatch(/^\d{6}$/);
+    expect(onLaptop).toEqual({ state: 'confirm', code: ready.code });
+
+    await phone.approveDeviceRequest(ready.id);
+    expect(await laptop.checkDeviceRequest()).toEqual({ state: 'paired' });
+    expect((await laptop.sync(null, TODAY)).state).toEqual(budget);
+    expect(await phone.deviceRequests()).toEqual([]);
+    const devices = await laptop.devices();
+    expect(devices.find(d => d.thisDevice)?.addedBy).toBe('device');
+  });
+
+  it('shows different codes when the server swaps the new device for its own', async () => {
+    const { server, client } = setup();
+    const { phone } = await linkedPhone(client);
+    const laptop = client(22);
+    await laptop.requestDevice();
+    // The server replaces the laptop's record with a device of its own before the phone sees it.
+    const intruder = client(99);
+    await intruder.requestDevice();
+    const requests = [...server.store.deviceRequests.values()];
+    const [real, fake] = requests;
+    server.store.deviceRequests.set(real.id, {
+      ...real,
+      record: fake.record,
+      deviceId: fake.deviceId,
+    });
+    server.store.deviceRequests.delete(fake.id);
+
+    const [seen] = await phone.deviceRequests();
+    expect(decodeDeviceRecord(server.store.deviceRequests.get(seen.id)!.record).deviceId).toEqual(
+      decodeDeviceRecord(fake.record).deviceId,
+    );
+    const onLaptop = await laptop.checkDeviceRequest();
+    const [ready] = await phone.deviceRequests();
+    // The laptop reveals a nonce matching its commitment, so the phone computes a code over the
+    // intruder's record: the user sees two different codes and refuses.
+    expect(onLaptop.state).toBe('confirm');
+    expect(ready.code).not.toBeNull();
+    expect((onLaptop as { code: string }).code).not.toBe(ready.code);
+    expect(encodeDeviceRecord(decodeDeviceRecord(fake.record))).toHaveLength(147);
+  });
+
+  it('keeps the first answer: a nonce changed afterwards by the server does not change the code', async () => {
+    const { server, client } = setup();
+    const { phone } = await linkedPhone(client);
+    const laptop = client(22);
+    await laptop.requestDevice();
+    await phone.deviceRequests();
+    const first = await laptop.checkDeviceRequest();
+    const [request] = [...server.store.deviceRequests.values()];
+    server.store.deviceRequests.set(request.id, {
+      ...request,
+      approver: { ...request.approver!, nonce: new Uint8Array(32).fill(9) },
+    });
+    expect(await laptop.checkDeviceRequest()).toEqual(first);
+  });
+
+  it('can be declined, and refuses a nonce that does not match the commitment', async () => {
+    const { server, client } = setup();
+    const { phone } = await linkedPhone(client);
+    const laptop = client(22);
+    await laptop.requestDevice();
+    const [seen] = await phone.deviceRequests();
+    const id = seen.id;
+    const reveal = await server.handle(
+      {
+        method: 'POST',
+        path: `/v0/device-requests/${id}/reveal`,
+        body: { nonce: Buffer.alloc(32, 1).toString('base64') },
+      },
+      { userId: 'alice' },
+    );
+    expect(reveal.status).toBe(400);
+    await phone.declineDeviceRequest(id);
+    expect(await laptop.checkDeviceRequest()).toEqual({ state: 'declined' });
+    // Another user cannot see the request.
+    const asBob = await server.handle(
+      { method: 'GET', path: `/v0/device-requests/${id}` },
+      { userId: 'bob' },
+    );
+    expect(asBob.status).toBe(404);
+  });
+
+  it('expires after 10 minutes and limits open requests', async () => {
+    const { client, advance } = setup();
+    await linkedPhone(client);
+    for (let i = 0; i < 3; i++) await client(30 + i).requestDevice();
+    await expect(client(40).requestDevice()).rejects.toMatchObject({ status: 409 });
+    advance(11 * 60 * 1000);
+    await client(41).requestDevice();
+  });
+});

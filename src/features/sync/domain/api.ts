@@ -63,6 +63,8 @@ export interface CreateAccountBody {
   recoveryWrap: string;
   /** Version 1, encrypted with DK_1. */
   version: string;
+  /** The recovery key sealed by the password (email accounts only, SYNC_PROTOCOLE § 15). */
+  recoverySeal?: string;
 }
 export interface CreateAccountResult {
   accountId: string;
@@ -107,6 +109,13 @@ export interface AppendLogBody {
   pairing: PairingConfirmationBody[];
   /** Head the device built on: the server refuses the append if the log moved meanwhile. */
   expectedHead: LogHead;
+  /**
+   * With a CHANGE_RECOVERY statement only: the new recovery key sealed by the password, or null. The old
+   * block is always replaced (it holds the old key).
+   */
+  recoverySeal?: string | null;
+  /** Id of the device request these statements approve (§ 16). */
+  deviceRequest?: string;
 }
 export interface AppendLogResult {
   logHead: LogHead;
@@ -155,6 +164,38 @@ export interface AccountStatusResult {
   logHead: LogHead | null;
   /** The whole device log (public keys and signatures only), checked again by the device. */
   statements: string[];
+  /** Recovery key sealed by the password, or null (Google account, older account). Opaque to the server. */
+  recoverySeal: string | null;
+}
+
+/** Replaces the recovery seal (device session): after a password change. */
+export interface RecoverySealBody {
+  seal: string | null;
+}
+
+/** A new device asks to join (signed-in user, no device session yet). */
+export interface DeviceRequestBody {
+  /** Device record of the new device (147 bytes). */
+  record: string;
+  /** SHA-256 commitment of the new device's nonce, revealed later. */
+  commitment: string;
+}
+
+export type DeviceRequestStatus = 'pending' | 'approved' | 'declined';
+
+/** What both sides see of a device request: everything is public, the security is in the 6-digit code. */
+export interface DeviceRequestView {
+  id: string;
+  accountId: string;
+  record: string;
+  commitment: string;
+  status: DeviceRequestStatus;
+  /** Set by the first device that answered: its id and its nonce. */
+  approver: { deviceId: string; nonce: string } | null;
+  /** Revealed by the new device once it received the approver's nonce. */
+  requesterNonce: string | null;
+  createdAt: number;
+  expiresAt: number;
 }
 
 /* ---------- routes ---------- */
@@ -170,7 +211,13 @@ export const ROUTES = {
   pairing: `${API_PREFIX}/pairing`,
   head: `${API_PREFIX}/versions/head`,
   versions: `${API_PREFIX}/versions`,
+  recoverySeal: `${API_PREFIX}/recovery-seal`,
+  deviceRequests: `${API_PREFIX}/device-requests`,
 } as const;
+
+/** `/v0/device-requests/{id}` and its actions (`answer`, `reveal`, `decline`). */
+export const deviceRequestPath = (id: string, action?: 'answer' | 'reveal' | 'decline') =>
+  `${ROUTES.deviceRequests}/${id}${action ? `/${action}` : ''}`;
 
 /* ---------- wire encoding ---------- */
 

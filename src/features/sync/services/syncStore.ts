@@ -13,14 +13,24 @@ export interface LinkedDevice {
   log: Uint8Array[];
   /** Data key of each epoch this device can read. */
   dataKeys: Record<number, Uint8Array>;
-  /** Last version both sides agreed on: base of the next three-way merge. Null right after pairing. */
-  synced: { number: number; hash: Uint8Array; base: BudgetState } | null;
+  /**
+   * Last version both sides agreed on: base of the next three-way merge. Null right after pairing.
+   * `epoch`: epoch of that version (absent in states saved before 14/12/2026: read as 1).
+   */
+  synced: { number: number; hash: Uint8Array; base: BudgetState; epoch?: number } | null;
 }
 
+/** A new device waiting to be added: by QR code (pairing) or by a request relayed by the server. */
 export interface PendingPairing {
   record: DeviceRecord;
   secrets: DeviceSecrets;
+  /** QR pairing secret, or the nonce of a device request (SYNC_PROTOCOLE § 16). */
   secret: Uint8Array;
+  /** Device request: its id and, once received, the first answer (kept: the code must not change). */
+  request?: {
+    id: string;
+    answer?: { accountId: string; approverId: string; approverNonce: Uint8Array };
+  };
 }
 
 export interface SyncStore {
