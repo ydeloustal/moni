@@ -76,7 +76,7 @@ export function SyncPanel({ email, onStep }: { email: string; onStep: (step: Aut
     const ok = await confirm({
       title: 'Se déconnecter ?',
       message:
-        'Cet appareil quitte la synchronisation. Ton budget reste ici ; tes autres appareils ne sont pas touchés.',
+        'Cet appareil quitte la synchronisation. Ton budget reste ici ; tes autres appareils ne sont pas touchés. Pour revenir, il faudra ton mot de passe, un autre appareil connecté ou ton code de secours.',
       confirmLabel: 'Se déconnecter',
     });
     if (!ok) return;

@@ -118,9 +118,9 @@ describe('Security page', () => {
   it('creates a new recovery code, shown once', async () => {
     mocked(sync.renewRecoveryCode).mockResolvedValue({ recoveryCode: 'WXYZ-1234' });
     await renderWithProviders(<SecurityScreen />);
-    await fireEvent.press(
-      await screen.findByRole('button', { name: 'Créer un nouveau code de secours' }),
-    );
+    // Email account: the password seals the new key for the next devices.
+    await fireEvent.changeText(await screen.findByLabelText('Ton mot de passe'), 'Fictif-2026');
+    await fireEvent.press(screen.getByRole('button', { name: 'Créer un nouveau code de secours' }));
     await fireEvent.press(await screen.findByTestId('confirm-accept'));
     await waitFor(() => expect(screen.getByTestId('recovery-code')).toHaveTextContent('WXYZ 1234'));
   });

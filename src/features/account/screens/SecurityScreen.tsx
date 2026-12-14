@@ -4,7 +4,7 @@
  */
 import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { Banner, Button, Card, Screen, Stack, useConfirm } from '@/components';
+import { Banner, Button, Card, Screen, Stack, TextField, useConfirm } from '@/components';
 import { LockSettings } from '@/features/lock/components/LockSettings';
 import { accountsEnabled } from '@/services/backend/config';
 import { space } from '@/theme';
@@ -33,6 +33,7 @@ function AccountSecurity() {
   const [linked, setLinked] = useState(false);
   const [recoveryCode, setRecoveryCode] = useState<string | null>(null);
   const [devicesKey, setDevicesKey] = useState(0);
+  const [password, setPassword] = useState('');
   const { busy, error, run } = useAction();
   const confirm = useConfirm();
 
@@ -73,8 +74,13 @@ function AccountSecurity() {
       confirmLabel: 'Créer',
     });
     if (!ok) return;
-    const result = await run(() => renewRecoveryCode());
-    if (result) setRecoveryCode(result.recoveryCode);
+    const result = await run(() =>
+      renewRecoveryCode(step?.kind === 'signed-in' && step.passwordAccount ? password : undefined),
+    );
+    if (result) {
+      setPassword('');
+      setRecoveryCode(result.recoveryCode);
+    }
   }
 
   return (
@@ -91,11 +97,26 @@ function AccountSecurity() {
           title="Code de secours"
           subtitle="Il permet de retrouver ton budget sans aucun de tes appareils. Perdu, ou vu par quelqu’un d’autre ? Remplace-le."
         >
-          <Button
-            label="Créer un nouveau code de secours"
-            busy={busy}
-            onPress={() => void renew()}
-          />
+          <Stack gap={space.sm}>
+            {step.passwordAccount ? (
+              <TextField
+                label="Ton mot de passe"
+                value={password}
+                onChangeText={setPassword}
+                secureTextEntry
+                autoCapitalize="none"
+                autoComplete="current-password"
+                textContentType="password"
+                hint="Le nouveau code reste protégé par ton mot de passe pour tes prochains appareils."
+              />
+            ) : null}
+            <Button
+              label="Créer un nouveau code de secours"
+              busy={busy}
+              disabled={step.passwordAccount === true && !password}
+              onPress={() => void renew()}
+            />
+          </Stack>
           {error ? <Banner tone="bad" title={error} /> : null}
         </Card>
       ) : null}

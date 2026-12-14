@@ -23,13 +23,14 @@ import {
   type IncomingDeviceRequest,
   type SyncClient,
 } from '@/features/sync/services/syncClient';
+import { SyncApiError } from '@/features/sync/services/apiClient';
 import { backendConfig } from '@/services/backend/config';
 import { supabase } from '@/services/backend/supabase';
 import { deleteAccountOnServer, syncTransport } from '@/services/backend/syncTransport';
 import { budgetStore, repository } from '@/services/store/instance';
 import type { BudgetState } from '@/types/domain';
 import { todayOf } from '@/utils/dates';
-import { signOut as closeSession } from './authService';
+import { signOut as closeSession, unlockWithPassword } from './authService';
 import { deviceSyncStore } from './deviceSyncStore';
 import { passwordSession } from './passwordSession';
 
@@ -128,11 +129,16 @@ export async function setUpSync(): Promise<SyncSetup> {
     await budgetStore.flush();
     const state = budgetStore.getSnapshot().state;
     if (!state) throw new Error('Budget not loaded.');
-    const { recoveryCode } = await sync().createAccount(
-      state,
-      keys ? { sealWith: keys.wrapKey } : {},
-    );
-    return { kind: 'ready', recoveryCode };
+    try {
+      const { recoveryCode } = await sync().createAccount(
+        state,
+        keys ? { sealWith: keys.wrapKey } : {},
+      );
+      return { kind: 'ready', recoveryCode };
+    } catch (error) {
+      // Another device of the same user created the account meanwhile: join it instead.
+      if (!(error instanceof SyncApiError && error.status === 409)) throw error;
+    }
   }
 
   if (keys && (await sync().joinWithPassword(keys.wrapKey)) === 'joined') {
@@ -249,10 +255,14 @@ export async function revokeDevice(deviceId: string): Promise<void> {
   await syncNow().catch(() => null);
 }
 
-/** New recovery code (the old one stops working), sealed for the password when it is known. */
-export async function renewRecoveryCode(): Promise<{ recoveryCode: string }> {
+/**
+ * New recovery code (the old one stops working). Email accounts give their password: the new key is
+ * sealed with it, so that new devices still join with the password alone.
+ */
+export async function renewRecoveryCode(password?: string): Promise<{ recoveryCode: string }> {
   const user = await signedInUser();
-  const keys = user ? passwordSession.keysFor(user.email) : null;
+  if (!user) throw new Error('Signed out.');
+  const keys = password ? await unlockWithPassword(user.email, password) : null;
   const result = await sync().changeRecovery(keys ? { sealWith: keys.wrapKey } : {});
   await syncNow().catch(() => null);
   return result;
@@ -291,6 +301,10 @@ export function syncNow(): Promise<SyncOutcome | null> {
   if (running) return running;
   running = (async () => {
     try {
+      // Signed out: nothing to sync. Signed in: never with another user's sync state.
+      const user = await signedInUser();
+      if (!user) return null;
+      await ensureOwner(user.id);
       if (!(await store.loadDevice())) return null;
       await budgetStore.flush();
       const local: BudgetState | null = budgetStore.getSnapshot().state;

@@ -4,6 +4,7 @@
  */
 import { state, tx } from '@/test/fixtures';
 import type { BudgetState } from '@/types/domain';
+import { SyncApiError } from '@/features/sync/services/apiClient';
 import { passwordSession } from '../services/passwordSession';
 import * as service from '../services/syncService';
 
@@ -131,6 +132,17 @@ describe('syncNow', () => {
     expect(mockBudget.replaceAll).toHaveBeenCalledWith(remote);
   });
 
+  it('never syncs another user’s state', async () => {
+    mockStore.owner.mockResolvedValue('bob');
+    mockStore.loadDevice.mockResolvedValue(linked);
+    mockStore.forget.mockImplementationOnce(async () =>
+      mockStore.loadDevice.mockResolvedValue(null),
+    );
+    expect(await service.syncNow()).toBeNull();
+    expect(mockStore.forget).toHaveBeenCalled();
+    expect(mockClient.sync).not.toHaveBeenCalled();
+  });
+
   it('does nothing on a device that is not linked', async () => {
     mockStore.loadDevice.mockResolvedValue(null);
     expect(await service.syncNow()).toBeNull();
@@ -156,6 +168,14 @@ describe('automatic set-up after sign-in', () => {
     mockClient.joinWithPassword.mockResolvedValue('joined');
     expect(await service.setUpSync()).toEqual({ kind: 'ready' });
     expect(mockClient.joinWithPassword).toHaveBeenCalledWith(keys.wrapKey);
+  });
+
+  it('joins instead when another device created the account meanwhile', async () => {
+    mockStore.loadDevice.mockResolvedValue(null);
+    passwordSession.remember('a@moni.test', keys);
+    mockClient.createAccount.mockRejectedValue(new SyncApiError(409, { error: 'conflict' }));
+    mockClient.joinWithPassword.mockResolvedValue('joined');
+    expect(await service.setUpSync()).toEqual({ kind: 'ready' });
   });
 
   it('new device without the password keys: another way is needed', async () => {
