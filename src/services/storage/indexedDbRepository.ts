@@ -40,6 +40,7 @@ class MoniDatabase extends Dexie {
   paid!: Table<{ key: string }, string>;
   settings!: Table<SettingsRecord, number>;
   snapshots!: Table<SnapshotRecord, number>;
+  syncState!: Table<{ id: 1; data: string }, number>;
 
   constructor(name: string) {
     super(name);
@@ -54,6 +55,7 @@ class MoniDatabase extends Dexie {
       settings: 'id',
       snapshots: '++id',
     });
+    this.version(2).stores({ syncState: 'id' });
   }
 
   get userTables(): Table[] {
@@ -161,10 +163,20 @@ export function createIndexedDbRepository(name = 'moni'): BudgetRepository {
       });
     },
 
+    async readSyncState() {
+      return (await db().syncState.get(1))?.data ?? null;
+    },
+
+    async writeSyncState(json) {
+      if (json === null) await db().syncState.delete(1);
+      else await db().syncState.put({ id: 1, data: json });
+    },
+
     async clearAll() {
       const d = db();
-      await d.transaction('rw', [...d.userTables, d.snapshots], async () => {
-        await Promise.all([...d.userTables, d.snapshots].map(t => t.clear()));
+      const tables = [...d.userTables, d.snapshots, d.syncState];
+      await d.transaction('rw', tables, async () => {
+        await Promise.all(tables.map(t => t.clear()));
       });
     },
 

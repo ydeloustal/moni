@@ -355,6 +355,21 @@ export function createSqliteRepository(
       });
     },
 
+    async readSyncState() {
+      const [row] = await db().all<{ data: string }>('SELECT data FROM sync_state WHERE id = 1');
+      return row?.data ?? null;
+    },
+
+    async writeSyncState(json) {
+      if (json === null) await db().run('DELETE FROM sync_state');
+      else {
+        await db().run(
+          'INSERT INTO sync_state (id, data) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET data = excluded.data',
+          [json],
+        );
+      }
+    },
+
     async clearAll() {
       await db().transaction(async tx => {
         await applyChanges(tx, {
@@ -370,6 +385,7 @@ export function createSqliteRepository(
           schemaVersion: 0,
         });
         await tx.exec('DELETE FROM snapshots');
+        await tx.exec('DELETE FROM sync_state');
       });
       await db().exec('VACUUM');
     },

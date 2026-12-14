@@ -5,14 +5,22 @@ import pkg from './package.json';
 /**
  * App configuration.
  *
- * Privacy by design: Moni never talks to a server. In particular:
+ * Privacy by design: without an account, Moni never talks to a server. In particular:
  *  - expo-updates is not installed and updates are disabled (no OTA);
  *  - production Android builds block every permission, INTERNET included, except CAMERA:
  *    it is only used to scan the QR codes of a device-to-device transfer (no photo is
  *    saved, the microphone stays blocked). Development builds keep INTERNET for Metro.
  *
  * Set APP_VARIANT=development (or use the EAS "development" profile) for a dev build.
+ *
+ * Moni accounts (sign-in, end-to-end encrypted sync with Supabase) are behind a build flag:
+ * EXPO_PUBLIC_MONI_ACCOUNTS=1. Only then does the app get INTERNET and the Google sign-in module. Without it
+ * the build is exactly as offline as before. The sync format is a draft until its cryptographic review:
+ * builds with the flag are for the closed beta, with fictitious data only (docs/SYNC_PROTOTYPE.md).
  */
+const ACCOUNTS_ENABLED = process.env.EXPO_PUBLIC_MONI_ACCOUNTS === '1';
+/** Reversed iOS OAuth client id (Google Cloud console), e.g. com.googleusercontent.apps.123-abc. */
+const GOOGLE_IOS_URL_SCHEME = process.env.GOOGLE_IOS_URL_SCHEME;
 // Shared by expo-camera (QR transfer) and expo-image-picker (receipt photos): one camera usage text.
 const CAMERA_PERMISSION =
   'Moni utilise la caméra pour scanner les QR codes d’un transfert entre tes appareils et pour photographier un ticket ou une facture. La lecture se fait sur ton appareil ; aucune image n’est conservée.';
@@ -35,7 +43,7 @@ const BRAND_LIGHT = '#f1f1f3';
 const BRAND_DARK = '#151517';
 
 const BLOCKED_ANDROID_PERMISSIONS = [
-  ...(IS_DEV_BUILD ? [] : ['android.permission.INTERNET']),
+  ...(IS_DEV_BUILD || ACCOUNTS_ENABLED ? [] : ['android.permission.INTERNET']),
   'android.permission.ACCESS_NETWORK_STATE',
   'android.permission.ACCESS_WIFI_STATE',
   'android.permission.READ_PHONE_STATE',
@@ -148,6 +156,15 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     ],
     // PIN hash stored in the Keychain / Keystore, excluded from Android backups (keys cannot be restored).
     ['expo-secure-store', { configureAndroidBackup: true, faceIDPermission: false }],
+    // Only adds the iOS URL scheme; Android needs no plugin (the module is autolinked).
+    ...(ACCOUNTS_ENABLED && GOOGLE_IOS_URL_SCHEME
+      ? [
+          [
+            '@react-native-google-signin/google-signin',
+            { iosUrlScheme: GOOGLE_IOS_URL_SCHEME },
+          ] as [string, Record<string, string>],
+        ]
+      : []),
     [
       'expo-splash-screen',
       {

@@ -15,6 +15,7 @@ import { AppState } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ConfirmProvider, LoadingState } from '@/components';
 import { useLayout } from '@/hooks/useLayout';
+import { useAccountAutoSync } from '@/features/account/useAccountAutoSync';
 import { StartupError } from '@/features/app/StartupError';
 import { LockGate } from '@/features/lock/components/LockGate';
 import { useStoreSnapshot } from '@/hooks/useBudget';
@@ -45,12 +46,14 @@ const PAGES: Record<string, string> = {
   rates: 'Taux des livrets',
   privacy: 'Confidentialité',
   legal: 'Mentions légales et conditions',
+  'moni-account': 'Compte Moni',
 };
 
 function AppShell() {
   const { colors, scheme } = useTheme();
   const { status } = useStoreSnapshot();
   const { dialogModals } = useLayout();
+  useAccountAutoSync(status === 'ready');
 
   useEffect(() => {
     void budgetStore.init();
