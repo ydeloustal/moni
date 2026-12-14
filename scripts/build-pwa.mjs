@@ -5,8 +5,9 @@
  *     offline once loaded. Cache name = hash of the files: a new deployment replaces the old cache.
  *     The web OCR engine (/ocr/, ~5 MB actually downloaded) is NOT pre-cached: it is cached on first use,
  *     so visitors who never scan do not download it, and scanning then works offline too.
- *  2. injects a strict Content-Security-Policy in dist/index.html. `connect-src 'none'` makes the browser
- *     refuse any fetch / XHR / WebSocket issued by the page: Moni cannot talk to any server.
+ *  2. injects a strict Content-Security-Policy in dist/index.html. Without Moni accounts, `connect-src 'none'`
+ *     makes the browser refuse any fetch / XHR / WebSocket: Moni cannot talk to any server. With accounts
+ *     (EXPO_PUBLIC_MONI_ACCOUNTS=1), the page may reach Moni's own Supabase project, and nothing else.
  *
  * Usage: node scripts/build-pwa.mjs [dist]
  */
@@ -94,6 +95,16 @@ self.addEventListener('fetch', event => {
 `;
 writeFileSync(join(dist, 'sw.js'), sw);
 
+function supabaseOrigin() {
+  if (process.env.EXPO_PUBLIC_MONI_ACCOUNTS !== '1') return null;
+  const url = new URL(process.env.EXPO_PUBLIC_SUPABASE_URL ?? '');
+  if (url.protocol !== 'https:' && url.hostname !== '127.0.0.1') {
+    throw new Error(`EXPO_PUBLIC_SUPABASE_URL must be https: ${url}`);
+  }
+  return url.origin;
+}
+const backend = supabaseOrigin();
+
 const csp = [
   "default-src 'self'",
   "script-src 'self'",
@@ -101,7 +112,7 @@ const csp = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
-  "connect-src 'none'",
+  backend ? `connect-src ${backend}` : "connect-src 'none'",
   "worker-src 'self'",
   "manifest-src 'self'",
   "object-src 'none'",
@@ -122,5 +133,5 @@ writeFileSync(
 );
 
 console.log(
-  `PWA: ${precache.length} files pre-cached (cache moni-${version}), ${ocrFiles.length} OCR files cached on use, CSP injected.`,
+  `PWA: ${precache.length} files pre-cached (cache moni-${version}), ${ocrFiles.length} OCR files cached on use, CSP injected (connect-src ${backend ?? "'none'"}).`,
 );

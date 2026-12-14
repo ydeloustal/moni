@@ -190,7 +190,12 @@
     // The public URL that Auth serves on. Defaults to the API external URL with `/auth/v1` appended.
     // "external_url": "",
     // A list of *exact* URLs that auth providers are permitted to redirect to post authentication.
-    "additional_redirect_urls": ["moni://auth/callback", "moni-dev://auth/callback"],
+    "additional_redirect_urls": [
+      "moni://auth/callback",
+      "moni-dev://auth/callback",
+      "https://moni.ydeloustal.fr/moni-account",
+      "http://localhost:8081/moni-account",
+    ],
     // How long tokens are valid for, in seconds. Defaults to 3600 (1 hour), maximum 604,800 (1 week).
     "jwt_expiry": 900,
     // JWT issuer URL. If not set, defaults to auth.external_url.

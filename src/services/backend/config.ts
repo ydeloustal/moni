@@ -1,12 +1,11 @@
 /**
- * Moni accounts are built only with EXPO_PUBLIC_MONI_ACCOUNTS=1 (app.config.ts), on iOS and Android.
- * Without the flag nothing in src/services/backend is ever called and the app stays offline.
+ * Moni accounts are built only with EXPO_PUBLIC_MONI_ACCOUNTS=1 (app.config.ts), on every platform.
+ * Without the flag nothing in src/services/backend is ever called and the app stays offline. With it,
+ * the account stays optional: without signing in, the app works exactly as before, offline.
  *
  * The values are public by design (inlined in the app bundle): the Supabase URL, its publishable key and the
  * Google Web client id. The database is closed to them: only the `sync` Edge Function reaches it.
  */
-import { Platform } from 'react-native';
-
 const env = {
   accounts: process.env.EXPO_PUBLIC_MONI_ACCOUNTS,
   supabaseUrl: process.env.EXPO_PUBLIC_SUPABASE_URL,
@@ -25,7 +24,7 @@ export interface BackendConfig {
 }
 
 function read(): BackendConfig | null {
-  if (env.accounts !== '1' || Platform.OS === 'web') return null;
+  if (env.accounts !== '1') return null;
   if (!env.supabaseUrl || !env.publishableKey) return null;
   return {
     supabaseUrl: env.supabaseUrl.replace(/\/+$/, ''),

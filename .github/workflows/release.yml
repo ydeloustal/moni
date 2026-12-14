@@ -89,6 +89,12 @@ jobs:
       - name: Inject version
         run: bash scripts/deploy/set-version.sh "$VERSION"
 
+      # Moni accounts: the public settings (Supabase URL and publishable key, Google client id) are the same as
+      # the mobile builds', read from the base profile of eas.json. They end up in the bundle by design.
+      - name: Load account settings
+        run: |
+          node -e "const e=require('./eas.json').build.base.env; for (const [k,v] of Object.entries(e)) if (k.startsWith('EXPO_PUBLIC_')) console.log(k+'='+v)" >> "$GITHUB_ENV"
+
       - run: npm run build:web
 
       # Read by the health check to prove the new release is the one actually served.

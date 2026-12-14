@@ -14,6 +14,13 @@ import type { ApiRequest, HttpMethod } from '../_shared/moni/src/features/sync/d
 import { postgresRepository } from './postgresRepository.ts';
 
 const MAX_BODY = 24 * 1024 * 1024;
+/** Web origins allowed to call the API from a browser (comma-separated). Mobile apps send no Origin. */
+const WEB_ORIGINS = new Set(
+  (Deno.env.get('MONI_WEB_ORIGINS') ?? 'https://moni.ydeloustal.fr')
+    .split(',')
+    .map(o => o.trim())
+    .filter(Boolean),
+);
 const SERVER_ID = Deno.env.get('MONI_SYNC_SERVER_ID') ?? 'moni-sync';
 
 const url = Deno.env.get('SUPABASE_URL')!;
@@ -31,10 +38,27 @@ const sync = createSyncHandler({
   requireUser: true,
 });
 
-const json = (status: number, body: unknown) =>
+function corsHeaders(request: Request): Record<string, string> {
+  const origin = request.headers.get('origin');
+  if (!origin || !WEB_ORIGINS.has(origin)) return {};
+  return {
+    'access-control-allow-origin': origin,
+    'access-control-allow-methods': 'GET, POST, OPTIONS',
+    'access-control-allow-headers':
+      'authorization, apikey, content-type, x-client-info, x-moni-device-token',
+    'access-control-max-age': '600',
+    vary: 'Origin',
+  };
+}
+
+const json = (status: number, body: unknown, cors: Record<string, string>) =>
   new Response(JSON.stringify(body), {
     status,
-    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      ...cors,
+    },
   });
 
 /** The signed-in user, only once they passed the second factor. */
@@ -49,13 +73,18 @@ async function userOf(request: Request): Promise<string | null> {
 }
 
 Deno.serve(async request => {
+  const cors = corsHeaders(request);
+  const reply = (status: number, body: unknown) => json(status, body, cors);
   const method = request.method;
-  if (method !== 'GET' && method !== 'POST') return json(405, { error: 'bad-request' });
+  if (method === 'OPTIONS') {
+    return new Response(null, { status: Object.keys(cors).length ? 204 : 403, headers: cors });
+  }
+  if (method !== 'GET' && method !== 'POST') return reply(405, { error: 'bad-request' });
   const length = Number(request.headers.get('content-length') ?? 0);
-  if (length > MAX_BODY) return json(413, { error: 'too-large' });
+  if (length > MAX_BODY) return reply(413, { error: 'too-large' });
 
   const userId = await userOf(request);
-  if (!userId) return json(401, { error: 'unauthorized', detail: 'second factor required' });
+  if (!userId) return reply(401, { error: 'unauthorized', detail: 'second factor required' });
 
   // The function is served under /sync: the protocol paths start after it.
   const incoming = new URL(request.url);
@@ -63,17 +92,17 @@ Deno.serve(async request => {
 
   if (method === 'POST' && path === '/account/delete') {
     const { error } = await admin.deleteUser(userId);
-    return error ? json(500, { error: 'bad-request' }) : json(200, { deleted: true });
+    return error ? reply(500, { error: 'bad-request' }) : reply(200, { deleted: true });
   }
 
   let body: unknown;
   if (method === 'POST') {
     const text = await request.text();
-    if (text.length > MAX_BODY) return json(413, { error: 'too-large' });
+    if (text.length > MAX_BODY) return reply(413, { error: 'too-large' });
     try {
       body = text ? JSON.parse(text) : undefined;
     } catch {
-      return json(400, { error: 'bad-request', detail: 'invalid JSON' });
+      return reply(400, { error: 'bad-request', detail: 'invalid JSON' });
     }
   }
   const apiRequest: ApiRequest = {
@@ -83,5 +112,5 @@ Deno.serve(async request => {
     body,
   };
   const result = await sync.handle(apiRequest, { userId });
-  return json(result.status, result.body);
+  return reply(result.status, result.body);
 });
