@@ -3,6 +3,8 @@ import { secureStorage } from '@/services/secure/secureStorage';
 import { randomBytes } from '@/utils/random';
 import {
   createPinRecord,
+  DEFAULT_AUTO_LOCK_MS,
+  LEGACY_AUTO_LOCK_MS,
   needsRehash,
   NO_THROTTLE,
   parseAutoLockDelay,
@@ -54,8 +56,17 @@ export async function hasPin(): Promise<boolean> {
 }
 
 export async function setPin(pin: string): Promise<void> {
+  const hadPin = await hasPin();
+  const delay = await secureStorage.get(KEYS.autoLock);
   const record = await createPinRecord(pin, randomBytes);
   await secureStorage.set(KEYS.pin, JSON.stringify(record));
+  // The delay is written with the PIN: a new PIN gets 5 minutes, an older one keeps its one minute.
+  if (delay === null) {
+    await secureStorage.set(
+      KEYS.autoLock,
+      String(hadPin ? LEGACY_AUTO_LOCK_MS : DEFAULT_AUTO_LOCK_MS),
+    );
+  }
   await secureStorage.set(KEYS.throttle, JSON.stringify(NO_THROTTLE));
   changed();
 }
@@ -112,9 +123,13 @@ export async function setBiometricsEnabled(enabled: boolean): Promise<void> {
   changed();
 }
 
-/** Automatic lock delay; installations made before this setting get the default (5 minutes). */
+/**
+ * Automatic lock delay. A PIN from before this setting (no delay stored) keeps its one minute; a PIN
+ * created since gets 5 minutes by default (written by setPin).
+ */
 export async function getAutoLockDelay(): Promise<AutoLockDelay> {
-  return parseAutoLockDelay(await secureStorage.get(KEYS.autoLock));
+  const raw = await secureStorage.get(KEYS.autoLock);
+  return parseAutoLockDelay(raw, raw === null && (await hasPin()));
 }
 
 export async function setAutoLockDelay(delay: AutoLockDelay): Promise<void> {

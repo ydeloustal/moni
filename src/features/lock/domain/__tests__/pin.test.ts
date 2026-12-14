@@ -85,6 +85,9 @@ describe('throttling', () => {
 describe('automatic lock delay', () => {
   it('reads a known delay and falls back to 5 minutes otherwise', () => {
     expect(parseAutoLockDelay(null)).toBe(DEFAULT_AUTO_LOCK_MS);
+    // A PIN from before the setting, no delay stored: one minute, as before.
+    expect(parseAutoLockDelay(null, true)).toBe(60_000);
+    expect(parseAutoLockDelay('300000', true)).toBe(300_000);
     expect(DEFAULT_AUTO_LOCK_MS).toBe(300_000);
     expect(parseAutoLockDelay('0')).toBe(0);
     expect(parseAutoLockDelay('3600000')).toBe(3_600_000);

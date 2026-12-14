@@ -134,13 +134,21 @@ export const AUTO_LOCK_DELAYS = [
 
 export type AutoLockDelay = (typeof AUTO_LOCK_DELAYS)[number]['ms'];
 
-/** Default delay, also used by installations made before the setting existed. */
+/** Default delay of a PIN created since the setting exists. */
 export const DEFAULT_AUTO_LOCK_MS: AutoLockDelay = 5 * 60_000;
 
-export function parseAutoLockDelay(raw: string | null): AutoLockDelay {
+/** Delay of PINs created before the setting existed: they locked after one minute, and still do. */
+export const LEGACY_AUTO_LOCK_MS: AutoLockDelay = 60_000;
+
+/**
+ * The stored delay. `legacyPin`: a PIN exists but no delay was ever stored (installation from before the
+ * setting): it keeps its one minute until the user chooses another delay.
+ */
+export function parseAutoLockDelay(raw: string | null, legacyPin = false): AutoLockDelay {
   const value = Number(raw);
   const known = AUTO_LOCK_DELAYS.find(d => raw !== null && raw !== '' && d.ms === value);
-  return known ? known.ms : DEFAULT_AUTO_LOCK_MS;
+  if (known) return known.ms;
+  return raw === null && legacyPin ? LEGACY_AUTO_LOCK_MS : DEFAULT_AUTO_LOCK_MS;
 }
 
 export const autoLockLabel = (delay: number): string =>

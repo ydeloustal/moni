@@ -72,14 +72,26 @@ describe('lock service', () => {
     expect(await isBiometricsEnabled()).toBe(false);
   });
 
-  it('keeps the PIN of an existing installation and gives it the default delay (5 minutes)', async () => {
+  it('keeps the PIN of an existing installation and its one-minute delay until the user chooses', async () => {
     const old = await createPinRecord('482915', n => new Uint8Array(n).fill(5));
     await secureStorage.set('moni.lock.pin.v1', JSON.stringify(old));
-    expect(await getAutoLockDelay()).toBe(300_000);
-    await setAutoLockDelay(60_000);
     expect(await getAutoLockDelay()).toBe(60_000);
     expect(await hasPin()).toBe(true);
     expect(await checkPin('482915')).toEqual({ ok: true });
+    // Changing that PIN keeps the minute too.
+    await setPin('739104');
+    expect(await getAutoLockDelay()).toBe(60_000);
+    await setAutoLockDelay(300_000);
+    expect(await getAutoLockDelay()).toBe(300_000);
+  });
+
+  it('gives a PIN created now the default delay (5 minutes)', async () => {
+    expect(await getAutoLockDelay()).toBe(300_000);
+    await setPin('482915');
+    expect(await getAutoLockDelay()).toBe(300_000);
+    await setAutoLockDelay(0);
+    await setPin('739104');
+    expect(await getAutoLockDelay()).toBe(0);
   });
 
   it('turns the lock off only with the current PIN', async () => {
