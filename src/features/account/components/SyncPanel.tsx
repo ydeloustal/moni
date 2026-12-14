@@ -3,6 +3,7 @@
  * device on a new one), then runs on its own. This panel only shows what needs the user: a recovery code to
  * note, a new device to allow, a way to bring the key to this device. The rest is in Security.
  */
+import { restartAccountSync } from '../sync/accountSync';
 import { router } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import {
@@ -54,6 +55,8 @@ export function SyncPanel({ email, onStep }: { email: string; onStep: (step: Aut
         if (!alive) return;
         setSetup(result);
         if (result.kind !== 'ready') return;
+        // This device may have just been linked: the automatic sync starts over at once.
+        restartAccountSync();
         if (result.recoveryCode) setRecoveryCode(result.recoveryCode);
         const status = await syncStatus().catch(() => null);
         if (alive && status?.linked) setDevices(status.devices);

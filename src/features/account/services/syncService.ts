@@ -31,6 +31,7 @@ import { budgetStore, repository } from '@/services/store/instance';
 import type { BudgetState } from '@/types/domain';
 import { todayOf } from '@/utils/dates';
 import { signOut as closeSession, unlockWithPassword } from './authService';
+import { hasAccountSyncEngine, requestAccountSync } from '../sync/accountSync';
 import { deviceSyncStore } from './deviceSyncStore';
 import { passwordSession } from './passwordSession';
 
@@ -120,7 +121,7 @@ export async function setUpSync(): Promise<SyncSetup> {
   if (await store.loadDevice()) {
     // Email account: make sure a new device can join with the password (older account, reset password).
     const renewed = keys ? await sync().ensureRecoverySeal(keys.wrapKey) : null;
-    if (renewed) await syncNow().catch(() => null);
+    if (renewed) await syncAfterChange();
     return renewed ? { kind: 'ready', recoveryCode: renewed.recoveryCode } : { kind: 'ready' };
   }
 
@@ -142,7 +143,7 @@ export async function setUpSync(): Promise<SyncSetup> {
   }
 
   if (keys && (await sync().joinWithPassword(keys.wrapKey)) === 'joined') {
-    await syncNow().catch(() => null);
+    await syncAfterChange();
     return { kind: 'ready' };
   }
   return { kind: 'needs-device', passwordAccount, passwordKnown: keys !== null };
@@ -157,12 +158,12 @@ async function isPasswordAccount(): Promise<boolean> {
 
 /** After joining another way: seals the recovery key for the password when it is known. */
 async function afterJoin(): Promise<{ recoveryCode?: string }> {
-  await syncNow().catch(() => null);
+  await syncAfterChange();
   const user = await signedInUser();
   const keys = user ? passwordSession.keysFor(user.email) : null;
   if (!keys) return {};
   const renewed = await sync().ensureRecoverySeal(keys.wrapKey);
-  if (renewed) await syncNow().catch(() => null);
+  if (renewed) await syncAfterChange();
   return renewed ? { recoveryCode: renewed.recoveryCode } : {};
 }
 
@@ -181,7 +182,7 @@ export async function restoreWithCode(code: string): Promise<{ recoveryCode?: st
   if (user) await ensureOwner(user.id);
   const keys = user ? passwordSession.keysFor(user.email) : null;
   await sync().restoreWithRecoveryCode(code, keys ? { sealWith: keys.wrapKey } : {});
-  await syncNow().catch(() => null);
+  await syncAfterChange();
   return {};
 }
 
@@ -192,7 +193,7 @@ export async function joinWithPassword(): Promise<'joined' | 'not-possible'> {
   if (!user || !keys) return 'not-possible';
   await ensureOwner(user.id);
   if ((await sync().joinWithPassword(keys.wrapKey)) !== 'joined') return 'not-possible';
-  await syncNow().catch(() => null);
+  await syncAfterChange();
   return 'joined';
 }
 
@@ -252,7 +253,7 @@ export async function listDevices(): Promise<DeviceInfo[]> {
 /** Revokes a device, then writes the budget with the new key at once. */
 export async function revokeDevice(deviceId: string): Promise<void> {
   await sync().revokeDevice(deviceId);
-  await syncNow().catch(() => null);
+  await syncAfterChange();
 }
 
 /**
@@ -264,7 +265,7 @@ export async function renewRecoveryCode(password?: string): Promise<{ recoveryCo
   if (!user) throw new Error('Signed out.');
   const keys = password ? await unlockWithPassword(user.email, password) : null;
   const result = await sync().changeRecovery(keys ? { sealWith: keys.wrapKey } : {});
-  await syncNow().catch(() => null);
+  await syncAfterChange();
   return result;
 }
 
@@ -278,7 +279,7 @@ export async function resealAfterPasswordChange(
 ): Promise<{ recoveryCode?: string }> {
   if (!(await store.loadDevice())) return {};
   const result = await sync().resealRecovery(oldWrapKey, newWrapKey);
-  if (result) await syncNow().catch(() => null);
+  if (result) await syncAfterChange();
   return result ?? {};
 }
 
@@ -289,6 +290,15 @@ export interface SyncOutcome {
 }
 
 let running: Promise<SyncOutcome | null> | null = null;
+
+/**
+ * After an account change (device linked, revoked, recovery renewed): syncs through the automatic sync when it
+ * runs, so that its state (SyncIndicator) stays right and two syncs never overlap; directly otherwise (tests).
+ */
+async function syncAfterChange(): Promise<void> {
+  if (hasAccountSyncEngine()) await requestAccountSync();
+  else await syncNow().catch(() => null);
+}
 
 /**
  * Downloads, merges with the local budget and uploads. The merged budget replaces the local one only when

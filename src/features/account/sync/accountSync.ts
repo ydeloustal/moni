@@ -23,6 +23,11 @@ export function requestAccountSync(): Promise<SyncState> {
   return engine ? engine.request('manual') : Promise.resolve(accountSyncState.getSnapshot());
 }
 
+/** True while the automatic sync runs (app started, accounts on). */
+export function hasAccountSyncEngine(): boolean {
+  return engine !== null;
+}
+
 /** To call after a sign-in, a sign-out or the linking of this device: syncs again from a clean slate. */
 export function restartAccountSync(): void {
   engine?.reset();
