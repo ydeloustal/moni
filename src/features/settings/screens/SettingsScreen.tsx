@@ -19,7 +19,8 @@ import {
 } from '@/components';
 import { accountsEnabled } from '@/features/account/useAccountAutoSync';
 import { updateSettings } from '@/features/budget/domain/actions';
-import { LockSettings } from '@/features/lock/components/LockSettings';
+import { autoLockLabel } from '@/features/lock/domain/pin';
+import { useLockConfig } from '@/features/lock/hooks/useLockConfig';
 import { commit, useBudget } from '@/hooks/useBudget';
 import { useToday } from '@/hooks/useToday';
 import {
@@ -41,6 +42,7 @@ export function SettingsScreen() {
   const [buffer, setBuffer] = useState(centsToInput(state.settings.buffer));
   const [bufferError, setBufferError] = useState<string | null>(null);
   const [wiped, setWiped] = useState(false);
+  const lock = useLockConfig();
 
   function saveBuffer() {
     const cents = parseAmount(buffer);
@@ -82,45 +84,21 @@ export function SettingsScreen() {
       ) : null}
       <Grid max={2}>
         <View style={{ gap: space.lg }}>
-          <Card title="Apparence">
-            <Segmented<ThemePreference>
-              label="Thème"
-              value={preferences.theme}
-              onChange={theme => setPreferences({ theme })}
-              options={[
-                { value: 'system', label: 'Système' },
-                { value: 'light', label: 'Clair' },
-                { value: 'dark', label: 'Sombre' },
-              ]}
-            />
-            <AccentPicker
-              value={preferences.accent}
-              onChange={accent => setPreferences({ accent })}
+          <Card title="Sécurité">
+            <ListRow
+              left={<Pastille icon="lock" color={c.accent} />}
+              title="Verrouillage et sécurité"
+              subtitle={
+                lock === null
+                  ? undefined
+                  : lock.pin
+                    ? `Code activé, verrouillage ${autoLockLabel(lock.delayMs)}`
+                    : 'Verrouillage par code désactivé'
+              }
+              onPress={() => router.push('/security')}
+              accessibilityHint="Code de verrouillage, délai, biométrie"
             />
           </Card>
-          <LockSettings />
-          <Card
-            title="Marge de sécurité"
-            subtitle="Le plan d’épargne ne fait jamais descendre ton compte courant sous ce montant."
-          >
-            <TextField
-              label="Montant"
-              value={buffer}
-              onChangeText={v => {
-                setBuffer(v);
-                setBufferError(null);
-              }}
-              onSubmitEditing={saveBuffer}
-              keyboardType="decimal-pad"
-              suffix="€"
-              error={bufferError}
-            />
-            <Row style={{ justifyContent: 'flex-end' }}>
-              <Button label="Enregistrer" onPress={saveBuffer} />
-            </Row>
-          </Card>
-        </View>
-        <View style={{ gap: space.lg }}>
           {accountsEnabled ? (
             <Card title="Compte Moni">
               <ListRow
@@ -144,6 +122,40 @@ export function SettingsScreen() {
             />
             <Divider />
             <ListRow
+              left={<Pastille icon="qr" color={c.accent} />}
+              title="Envoyer vers un autre appareil"
+              subtitle="Par QR code, sans compte ni serveur"
+              onPress={() => router.push('/transfer-send')}
+            />
+            <Divider />
+            <ListRow
+              left={<Pastille icon="scan" color={c.accent} />}
+              title="Recevoir depuis un autre appareil"
+              subtitle="Remplace les données de cet appareil"
+              onPress={() => router.push('/transfer-receive')}
+            />
+          </Card>
+          <Card
+            title="Budget"
+            subtitle="Le plan d’épargne ne fait jamais descendre ton compte courant sous la marge de sécurité."
+          >
+            <TextField
+              label="Marge de sécurité"
+              value={buffer}
+              onChangeText={v => {
+                setBuffer(v);
+                setBufferError(null);
+              }}
+              onSubmitEditing={saveBuffer}
+              keyboardType="decimal-pad"
+              suffix="€"
+              error={bufferError}
+            />
+            <Row style={{ justifyContent: 'flex-end' }}>
+              <Button label="Enregistrer" onPress={saveBuffer} />
+            </Row>
+            <Divider />
+            <ListRow
               left={<Pastille icon="tag" color={c.accent} />}
               title="Catégories"
               onPress={() => router.push('/categories')}
@@ -155,11 +167,33 @@ export function SettingsScreen() {
               onPress={() => router.push('/subscriptions')}
             />
           </Card>
+        </View>
+        <View style={{ gap: space.lg }}>
+          <Card title="Apparence">
+            <Segmented<ThemePreference>
+              label="Thème"
+              value={preferences.theme}
+              onChange={theme => setPreferences({ theme })}
+              options={[
+                { value: 'system', label: 'Système' },
+                { value: 'light', label: 'Clair' },
+                { value: 'dark', label: 'Sombre' },
+              ]}
+            />
+            <AccentPicker
+              value={preferences.accent}
+              onChange={accent => setPreferences({ accent })}
+            />
+          </Card>
           <Card title="Informations">
             <ListRow
               left={<Pastille icon="shield" color={c.accent} />}
               title="Confidentialité"
-              subtitle="Aucun traceur, aucune connexion"
+              subtitle={
+                accountsEnabled
+                  ? 'Aucun traceur, compte facultatif'
+                  : 'Aucun traceur, aucune connexion'
+              }
               onPress={() => router.push('/privacy')}
             />
             <Divider />
