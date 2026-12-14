@@ -581,9 +581,11 @@ Le serveur vérifie seulement la structure et que `account_id` est celui du comp
   de passe, **remplace la clé de secours** (`ensureRecoverySeal` → `CHANGE_RECOVERY` + rotation + nouveau bloc)
   et montre le **nouveau code de secours** une fois. Sans appareil lié : le code de secours (le bloc est alors
   refait avec la même `RK`), ou une demande approuvée par un autre appareil (§ 16) suivie du remplacement.
-- **Comptes existants** : connexion avec `authSecret`, sinon avec l'ancien mot de passe brut, puis
-  `updateUser(authSecret)` (après la 2FA si elle est active : Supabase exige `aal2`). Un appareil déjà lié sans
-  bloc fait le remplacement de la clé de secours, puis scelle.
+- **Comptes existants** (bêta d'avant le 15/12/2026, mot de passe brut chez Supabase) : **aucun repli** vers le
+  mot de passe brut, qui ne quitte jamais l'appareil (un serveur hostile répondant « identifiants invalides »
+  l'obtiendrait, et avec lui le bloc scellé). Ces comptes passent par « Mot de passe oublié » (code par
+  e-mail, nouveau mot de passe → `authSecret`). Un appareil déjà lié sans bloc fait le remplacement de la clé
+  de secours, puis scelle (`ensureRecoverySeal`).
 
 ### 15.4 Ce que cela change pour la sécurité
 
@@ -610,7 +612,13 @@ disponible en option avancée.
    `6 chiffres = (32 premiers bits de SHA-256("MNSY/1/device-request-code" ‖ fiche de N ‖ account_id ‖ id de A ‖ nN ‖ nA)) mod 10^6`.
 5. L'utilisateur compare et autorise sur A : `ADD_DEVICE(N)` + enveloppe, avec l'identifiant de la demande.
 6. N se connecte (§ 10) et vérifie : le compte annoncé est celui du code, sa fiche y est ajoutée **par A**
-   (signataire de la déclaration), l'enveloppe s'ouvre et correspond à l'engagement de l'époque.
+   (signataire de la déclaration), l'enveloppe s'ouvre et correspond à l'engagement de l'époque. Si la demande
+   a expiré entre-temps (404), N fait la même vérification dans le journal : ajouté, il garde ses clés (pas
+   d'appareil fantôme) ; sinon il les oublie.
+7. N peut abandonner (`cancel`, utilisateur connecté) : la demande est close pour tous les appareils. Si elle
+   était déjà approuvée, N termine son ajout au lieu d'oublier ses clés. Chaque réponse (`answer`, `reveal`,
+   `decline`, `cancel`, approbation) est une écriture conditionnelle : de deux réponses simultanées, une seule
+   est retenue, l'autre reçoit 409.
 
 **Pourquoi l'engagement** : sans lui, un serveur malhonnête qui choisirait ses valeurs après avoir vu celles de
 l'autre côté pourrait essayer un million de fiches jusqu'à obtenir le même code. Avec l'engagement, chaque

@@ -90,8 +90,8 @@ Testé uniquement contre la stack locale. Pour la production, dans cet ordre :
    ```
 2. **Fonction** : `node scripts/sync-edge-shared.mjs --check`, puis `npx supabase functions deploy sync`. La
    fonction lit les facteurs par l'API admin (clé `service_role`, déjà fournie par Supabase).
-3. **App** : nouveau build bêta (les comptes existants basculent vers `authSecret` à leur prochaine connexion ;
-   leur TOTP est gardé ; leur appareil lié remplace sa clé de secours et montre un nouveau code).
+3. **App** : nouveau build bêta. Les comptes existants **ne basculent pas seuls** : voir « Migration des comptes
+   de bêta » ci-dessous. Leur TOTP est gardé.
 4. **Réglages Auth** (tableau de bord) : la protection contre les mots de passe divulgués n'a plus d'effet
    (Supabase reçoit `authSecret`) ; les règles de force sont vérifiées par l'app. Rien à changer dans
    `config.jsonc` (la 2FA reste activable, elle n'est simplement plus exigée par la fonction).
@@ -100,6 +100,32 @@ Testé uniquement contre la stack locale. Pour la production, dans cet ordre :
 6. **Navigation** : la route `/security` existe ; l'intégration la relie aux Réglages (`app/_layout.tsx`).
 
 Analyse des menaces et limites : [SECURITE.md](SECURITE.md).
+
+### Migration des comptes de bêta créés avant la refonte
+
+Ces comptes ont leur mot de passe brut chez Supabase, alors que l'app n'envoie plus que `authSecret`
+(« Mn1-… », dérivé du mot de passe sur l'appareil). **Il n'y a aucun repli vers le mot de passe brut** : il
+livrerait le mot de passe, donc le bloc scellé, à un serveur hostile (audit QA n°1, C1). Donc :
+
+1. La connexion échoue avec « Adresse ou mot de passe incorrect » et un message qui propose « Mot de passe
+   oublié » aux comptes créés avant le 15/12/2026.
+2. « Mot de passe oublié » : code à 6 chiffres par e-mail, nouveau mot de passe (il peut être identique à
+   l'ancien), envoyé sous forme d'`authSecret`. Avec la 2FA, le code de l'application est demandé avant.
+3. Synchro : un appareil déjà lié (qui garde ses clés) re-scelle la clé de secours à la connexion suivante et
+   montre un **nouveau code de secours** ; un nouvel appareil rejoint avec le code de secours, ou par une demande
+   approuvée sur un appareil lié.
+
+À prévenir par message aux bêta-testeurs avant le build (données fictives seulement : rien n'est perdu).
+
+### Corrections de l'audit QA n°1 (15/12/2026)
+
+- **Route ajoutée** `POST /v0/device-requests/{id}/cancel` (le nouvel appareil abandonne sa demande) et
+  écritures conditionnelles des demandes d'appareil : aucune migration SQL (statut `declined` existant).
+  Redéployer la fonction (`node scripts/sync-edge-shared.mjs --check`, puis `npx supabase functions deploy sync`).
+- **Propriétaire du budget local** : gardé sur l'appareil avec l'état de synchro (base locale) ; effacé avec
+  « Effacer toutes mes données ». Voir [SECURITE.md](SECURITE.md) § 2.4.
+- Délai de 25 s par requête de synchro ; déconnexion du dernier appareil Google avec avertissement ;
+  mot de passe redemandé avant de supprimer un compte e-mail.
 
 ## Limites connues
 

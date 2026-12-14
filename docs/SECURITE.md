@@ -45,8 +45,13 @@ sur l'appareil avant tout envoi ; le serveur (Supabase, Paris) ne garde que des 
 ### 2.2 Le mot de passe ne quitte plus l'appareil
 
 scrypt (N = 2^15, r = 8, p = 1, sel = e-mail + étiquette Moni) puis HKDF donnent `authSecret`, envoyé à Supabase
-à sa place, et `wrapKey`, qui scelle la clé de secours (SYNC_PROTOCOLE § 15). Les comptes existants basculent à
-leur prochaine connexion. Effets :
+à sa place, et `wrapKey`, qui scelle la clé de secours (SYNC_PROTOCOLE § 15). **Seul `authSecret` (« Mn1-… »)
+est jamais envoyé**, y compris quand la connexion échoue : aucun repli vers le mot de passe brut (connexion,
+déverrouillage, changement de mot de passe, confirmation avant suppression ; `passwordIsCorrect` refuse toute
+autre valeur avant la moindre requête). Un serveur hostile qui répond « identifiants invalides » n'obtient donc
+pas le mot de passe, qui ouvrirait le bloc scellé. Les comptes de bêta créés avant le 15/12/2026 (mot de passe
+brut chez Supabase) passent par « Mot de passe oublié » ; le message d'échec de connexion le leur indique.
+Effets :
 
 - une fuite de la base Supabase ne donne pas les mots de passe, seulement des `authSecret` hachés par bcrypt :
   chaque essai coûte scrypt **et** bcrypt ;
@@ -59,8 +64,29 @@ leur prochaine connexion. Effets :
 Chaque appareil est inscrit dans le **journal signé** ; la page Sécurité en tire la liste (date d'ajout,
 « cet appareil », mode d'ajout). Retirer un appareil change la clé de données (nouvelle époque) : il ne lit
 plus rien de ce qui est écrit ensuite, et ses sessions de synchro tombent aussitôt. Se déconnecter fait
-quitter le compte à l'appareil (il se retire lui-même, puis oublie ses clés) ; le budget local reste.
+quitter le compte à l'appareil (il se retire lui-même, puis oublie ses clés) ; le budget local reste. Pour le
+dernier appareil d'un compte Google (sans mot de passe), la confirmation prévient que les données synchronisées
+ne seront récupérables qu'avec le code de secours. Un départ qui se termine en arrière-plan n'écrit plus rien
+après l'oubli des clés (le stockage vu par l'ancien client est fermé), et les écritures de l'état de synchro
+sont faites une à une, sans jamais reprendre une déclaration, une clé ou une version déjà enregistrée.
 L'état de synchro est lié à l'utilisateur : celui d'un autre utilisateur n'est jamais réutilisé.
+
+### 2.4 À qui appartient le budget local
+
+L'appareil retient l'utilisateur Moni à qui appartient son budget (avec l'état de synchro, dans la base
+locale) ; ce lien survit à la déconnexion et disparaît avec « Effacer toutes mes données ». À la connexion :
+
+- budget vide, ou déjà celui de cet utilisateur → lien automatique ;
+- budget créé sans compte et aucun compte de synchro sur le serveur (passage du mode sans compte au mode avec
+  compte) → il devient la version 1, avec un message qui le dit ;
+- budget d'un **autre utilisateur**, ou budget créé sans compte alors que le compte a déjà un budget → **rien
+  n'est envoyé** avant le choix : « Fusionner avec mon compte », « Remplacer par le budget de mon compte » (une
+  copie de sécurité du budget remplacé est gardée parmi les instantanés de l'appareil, et le premier envoi prend
+  le budget du compte tel quel) ou « Annuler » (déconnexion). Les autres voies d'ajout (code de secours,
+  demande, QR) refusent tant que ce choix n'est pas fait.
+
+Limite : la copie de sécurité est un instantané local (les 3 plus récents sont gardés) ; l'écran conseille aussi
+une sauvegarde `.moni`.
 
 ## 3. Menaces
 
@@ -87,6 +113,8 @@ Pour chaque menace : ce qui protège, ce qui reste possible.
   (§ 3.7) : elle n'aboutit que si l'utilisateur l'autorise ailleurs.
 - **Changement de mot de passe** : le mot de passe actuel est redemandé (et Supabase exige un code par e-mail
   si la session a plus de 24 h) : un jeton volé ne suffit pas à le changer.
+- **Suppression du compte** : un compte e-mail redonne son mot de passe (vérifié par `authSecret`) avant que
+  quoi que ce soit soit supprimé. Un compte Google confirme deux fois (pas de mot de passe à redemander).
 
 ### 3.3 Appareil compromis (logiciel malveillant, appareil déverrouillé entre de mauvaises mains)
 
@@ -141,6 +169,12 @@ Pour chaque menace : ce qui protège, ce qui reste possible.
   substituée → codes différents ; nonce modifié après coup → sans effet.
 - **Perte d'une modification** : deux appareils modifient en même temps → fusion à trois voies ; une
   modification faite pendant l'aller-retour réseau est refusionnée avant d'écrire (test de `syncService`).
+- **Demande approuvée puis expirée, ou abandonnée** : le nouvel appareil vérifie dans le journal signé s'il a
+  été ajouté (et par l'appareil du code) et garde alors ses clés ; l'abandon est transmis au serveur, qui
+  close la demande pour tous. Les réponses aux demandes sont des écritures conditionnelles (une seule gagne).
+- **Serveur qui ne répond pas** : chaque requête de synchro est abandonnée après 25 s (erreur passagère,
+  nouvel essai plus tard) ; les actions du compte (retrait d'un appareil, code de secours, changement de mot de
+  passe) n'attendent pas la synchro qui suit.
 - **Reste possible** : un utilisateur qui autorise une demande sans comparer les codes.
 
 ### 3.8 Récupération frauduleuse
@@ -187,7 +221,11 @@ Pour chaque menace : ce qui protège, ce qui reste possible.
 - `src/features/sync/domain/crypto/__tests__/` : `passwordKeys`, `recoverySeal`, `deviceRequest` (vecteurs,
   falsifications, coût réel).
 - `server/sync-dev/__tests__/security.test.ts` : scellement, changement de mot de passe, mot de passe oublié,
-  migration, révocation (l'appareil retiré ne déchiffre plus), départ, demandes d'appareil et attaques.
+  migration, révocation (l'appareil retiré ne déchiffre plus), départ, code de secours pendant une rotation en
+  attente, demandes d'appareil (expirée après approbation, abandon, réponses simultanées) et attaques.
 - `server/sync-core/__tests__/accountSecurity.test.ts` : 2FA facultative, codes de récupération.
-- `src/features/account/__tests__/` : connexion, migration, écrans de compte et de sécurité, `syncNow`.
+- `src/features/account/__tests__/` : connexion (seules des valeurs `Mn1-…` partent, même refusées),
+  propriétaire du budget local (choix fusionner / remplacer / annuler), actions du compte avec une synchro
+  bloquée, écrans de compte et de sécurité, `syncNow`.
+- `src/services/backend/__tests__/` : délai maximal des requêtes, `passwordIsCorrect` limité à `authSecret`.
 - `npm run supabase:e2e` : tout le parcours contre la stack Supabase locale.
