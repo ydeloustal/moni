@@ -3,6 +3,7 @@ import { secureStorage } from '@/services/secure/secureStorage';
 import { randomBytes } from '@/utils/random';
 import {
   createPinRecord,
+  needsRehash,
   NO_THROTTLE,
   parsePinRecord,
   parseThrottle,
@@ -42,6 +43,12 @@ export async function checkPin(pin: string, now = Date.now()): Promise<PinCheck>
   const record = parsePinRecord(await secureStorage.get(KEYS.pin));
   if (record && (await verifyPin(pin, record))) {
     await secureStorage.set(KEYS.throttle, JSON.stringify(NO_THROTTLE));
+    if (needsRehash(record)) {
+      // Older, slow record: re-hash it now that we have the PIN. A failure only keeps the old record.
+      await createPinRecord(pin, randomBytes)
+        .then(next => secureStorage.set(KEYS.pin, JSON.stringify(next)))
+        .catch(() => undefined);
+    }
     return { ok: true };
   }
   const next = recordFailure(throttle, now);

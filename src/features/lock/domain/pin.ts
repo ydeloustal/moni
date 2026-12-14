@@ -4,13 +4,17 @@
  * The PIN is never stored: only a salted PBKDF2-SHA256 hash, in the platform's secure storage
  * (Keychain / Android Keystore). A 6-digit PIN has only 10^6 values, so the real protection is the secure
  * storage plus the growing waiting time after repeated failures.
+ *
+ * Iterations are therefore kept low: an attacker who reads the secure storage tries the 10^6 PINs in seconds
+ * whatever the count, while @noble/hashes runs in pure JS and Hermes has no JIT, so 50 000 iterations took
+ * 10 to 20 s per unlock on a phone. Records made with more iterations are re-hashed after a successful unlock.
  */
 import { pbkdf2Async } from '@noble/hashes/pbkdf2.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { fromBase64, toBase64 } from '@/utils/base64';
 
 export const PIN_LENGTH = 6;
-export const PIN_ITERATIONS = 50_000;
+export const PIN_ITERATIONS = 1_000;
 /** Failed attempts allowed before waiting times start. */
 export const FREE_ATTEMPTS = 5;
 
@@ -76,6 +80,9 @@ export async function verifyPin(pin: string, record: PinRecord): Promise<boolean
   const actual = await derive(pin, fromBase64(record.salt), record.iterations);
   return equalBytes(actual, fromBase64(record.hash));
 }
+
+/** True when the record was made with more iterations than today's setting (slow to verify). */
+export const needsRehash = (record: PinRecord): boolean => record.iterations > PIN_ITERATIONS;
 
 export function parsePinRecord(raw: string | null): PinRecord | null {
   if (!raw) return null;

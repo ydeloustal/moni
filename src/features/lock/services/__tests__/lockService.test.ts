@@ -1,4 +1,5 @@
-import { FREE_ATTEMPTS } from '../../domain/pin';
+import { secureStorage } from '@/services/secure/secureStorage';
+import { createPinRecord, FREE_ATTEMPTS, parsePinRecord, PIN_ITERATIONS } from '../../domain/pin';
 import {
   checkPin,
   clearLock,
@@ -44,6 +45,21 @@ describe('lock service', () => {
     // Even the right PIN is refused while waiting.
     expect(await checkPin('482915', 2000)).toMatchObject({ ok: false, waitMs: 29_000 });
     expect(await checkPin('482915', 40_000)).toEqual({ ok: true });
+  });
+
+  it('re-hashes a slow record from an older version after a successful unlock', async () => {
+    const random = (n: number) => new Uint8Array(n).fill(3);
+    const old = await createPinRecord('482915', random, PIN_ITERATIONS * 5);
+    await secureStorage.set('moni.lock.pin.v1', JSON.stringify(old));
+    expect(await checkPin('000001')).toMatchObject({ ok: false });
+    expect(parsePinRecord(await secureStorage.get('moni.lock.pin.v1'))?.iterations).toBe(
+      PIN_ITERATIONS * 5,
+    );
+    expect(await checkPin('482915')).toEqual({ ok: true });
+    expect(parsePinRecord(await secureStorage.get('moni.lock.pin.v1'))?.iterations).toBe(
+      PIN_ITERATIONS,
+    );
+    expect(await checkPin('482915')).toEqual({ ok: true });
   });
 
   it('keeps the biometric preference, on by default', async () => {
