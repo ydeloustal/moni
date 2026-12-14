@@ -216,9 +216,11 @@ export const ROUTES = {
   deviceRequests: `${API_PREFIX}/device-requests`,
 } as const;
 
-/** `/v0/device-requests/{id}` and its actions (`answer`, `reveal`, `decline`). */
-export const deviceRequestPath = (id: string, action?: 'answer' | 'reveal' | 'decline') =>
-  `${ROUTES.deviceRequests}/${id}${action ? `/${action}` : ''}`;
+/** `/v0/device-requests/{id}` and its actions (`answer`, `reveal`, `decline`; `cancel` by the requester). */
+export const deviceRequestPath = (
+  id: string,
+  action?: 'answer' | 'reveal' | 'decline' | 'cancel',
+) => `${ROUTES.deviceRequests}/${id}${action ? `/${action}` : ''}`;
 
 /* ---------- wire encoding ---------- */
 

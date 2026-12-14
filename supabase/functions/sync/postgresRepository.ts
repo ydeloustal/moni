@@ -220,6 +220,21 @@ export function postgresRepository(sql: Sql): SyncRepository {
           requester_nonce = excluded.requester_nonce`;
     },
 
+    async updateDeviceRequest(next, expected) {
+      const rows = await sql`
+        update sync.device_requests set
+          status = ${next.status},
+          approver_device = ${next.approver?.deviceId ?? null},
+          approver_nonce = ${next.approver?.nonce ?? null},
+          requester_nonce = ${next.requesterNonce}
+        where id = ${next.id}
+          and status = ${expected.status}
+          and approver_device is not distinct from ${expected.approver?.deviceId ?? null}
+          and (requester_nonce is null) = ${expected.requesterNonce === null}
+        returning id`;
+      return rows.length === 1;
+    },
+
     async getDeviceRequest(id) {
       const [row] = await sql`select * from sync.device_requests where id = ${id}`;
       return row ? deviceRequestOf(row) : null;

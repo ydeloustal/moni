@@ -126,6 +126,19 @@ export function memoryRepository(): SyncRepository & { store: MemoryStore } {
     async saveDeviceRequest(request) {
       store.deviceRequests.set(request.id, { ...request });
     },
+    async updateDeviceRequest(next, expected) {
+      const stored = store.deviceRequests.get(next.id);
+      if (
+        !stored ||
+        stored.status !== expected.status ||
+        (stored.approver?.deviceId ?? null) !== (expected.approver?.deviceId ?? null) ||
+        (stored.requesterNonce === null) !== (expected.requesterNonce === null)
+      ) {
+        return false;
+      }
+      store.deviceRequests.set(next.id, { ...next });
+      return true;
+    },
     async getDeviceRequest(id) {
       const request = store.deviceRequests.get(id);
       return request ? { ...request } : null;

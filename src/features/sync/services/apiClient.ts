@@ -178,6 +178,9 @@ export function createApiClient(transport: SyncTransport) {
       );
     },
     /** Device already in the account (device session). */
+    async cancelDeviceRequest(id: string) {
+      await call({ method: 'POST', path: deviceRequestPath(id, 'cancel'), body: {} });
+    },
     async deviceRequests(token: string) {
       const r = await call({ method: 'GET', path: ROUTES.deviceRequests, token });
       if (!Array.isArray(r.requests) || r.requests.length > 100) {

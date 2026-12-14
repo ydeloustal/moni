@@ -441,6 +441,8 @@ export function createSyncHandler(options: SyncHandlerOptions) {
     let request: StoredDeviceRequest | null = null;
     if (body.deviceRequest !== undefined) {
       request = await openRequest(body.deviceRequest, account.id);
+      // Cancelled or declined meanwhile: like an expired request.
+      if (request.status !== 'pending') throw notFound();
       if (
         request.approver?.deviceId !== deviceId ||
         !request.requesterNonce ||
@@ -459,7 +461,8 @@ export function createSyncHandler(options: SyncHandlerOptions) {
       recoverySeal,
     });
     if (!written) throw moved();
-    if (request) await repo.saveDeviceRequest({ ...request, status: 'approved' });
+    // The device is in the log now, whatever happens to the request (the new device checks the log).
+    if (request) await repo.updateDeviceRequest({ ...request, status: 'approved' }, request);
     return ok({ logHead: logHeadOf(logState) });
   }
 
@@ -478,6 +481,9 @@ export function createSyncHandler(options: SyncHandlerOptions) {
     createdAt: r.createdAt,
     expiresAt: r.expiresAt,
   });
+
+  /** Another answer changed the request at the same moment (compare-and-set lost). */
+  const changed = () => new HttpError(409, 'conflict', 'request changed');
 
   /** A live request of this account; expired, unknown or another account's: 404. */
   async function openRequest(value: unknown, accountId: string): Promise<StoredDeviceRequest> {
@@ -537,6 +543,13 @@ export function createSyncHandler(options: SyncHandlerOptions) {
     const account = await ownAccount(userId);
     const request = await openRequest(id, account.id);
     if (action === undefined) return ok(requestView(request));
+    if (action === 'cancel') {
+      // The new device gives up: the request closes for every device of the account.
+      if (request.status !== 'pending') throw new HttpError(409, 'conflict', 'request closed');
+      const cancelled = { ...request, status: 'declined' as const };
+      if (!(await repo.updateDeviceRequest(cancelled, request))) throw changed();
+      return ok(requestView(cancelled));
+    }
     if (action !== 'reveal') throw notFound();
     const nonce = decodeBinary(body.nonce, 'nonce', 64);
     if (nonce.length !== REQUEST_NONCE_LENGTH) throw bad('nonce');
@@ -548,7 +561,7 @@ export function createSyncHandler(options: SyncHandlerOptions) {
       throw bad('nonce does not match the commitment');
     }
     const revealed = { ...request, requesterNonce: nonce };
-    await repo.saveDeviceRequest(revealed);
+    if (!(await repo.updateDeviceRequest(revealed, request))) throw changed();
     return ok(requestView(revealed));
   }
 
@@ -566,12 +579,12 @@ export function createSyncHandler(options: SyncHandlerOptions) {
       if (nonce.length !== REQUEST_NONCE_LENGTH) throw bad('nonce');
       if (request.approver) throw new HttpError(409, 'conflict', 'already answered');
       const answered = { ...request, approver: { deviceId, nonce } };
-      await repo.saveDeviceRequest(answered);
+      if (!(await repo.updateDeviceRequest(answered, request))) throw changed();
       return ok(requestView(answered));
     }
     if (action === 'decline') {
       const declined = { ...request, status: 'declined' as const };
-      await repo.saveDeviceRequest(declined);
+      if (!(await repo.updateDeviceRequest(declined, request))) throw changed();
       return ok(requestView(declined));
     }
     throw notFound();
@@ -705,7 +718,10 @@ export function createSyncHandler(options: SyncHandlerOptions) {
     const requestMatch = url.pathname.match(
       new RegExp(`^${ROUTES.deviceRequests}/([^/]+)(?:/([a-z]+))?$`),
     );
-    if (requestMatch && (request.method === 'GET' || requestMatch[2] === 'reveal')) {
+    if (
+      requestMatch &&
+      (request.method === 'GET' || requestMatch[2] === 'reveal' || requestMatch[2] === 'cancel')
+    ) {
       if (request.method === 'GET' && requestMatch[2] !== undefined) throw notFound();
       return requesterAction(requestMatch[1], requestMatch[2], body, userId);
     }

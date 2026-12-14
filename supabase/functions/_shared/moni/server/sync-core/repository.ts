@@ -101,6 +101,12 @@ export interface SyncRepository {
   deleteSession(key: string): Promise<void>;
   setRecoverySeal(accountId: string, seal: Uint8Array | null): Promise<void>;
   saveDeviceRequest(request: StoredDeviceRequest): Promise<void>;
+  /**
+   * Compare-and-set: writes `next` only if the stored request still has the status, approver and nonce
+   * state of `expected` (two answers at the same moment: only one wins). False, with nothing written,
+   * otherwise.
+   */
+  updateDeviceRequest(next: StoredDeviceRequest, expected: StoredDeviceRequest): Promise<boolean>;
   getDeviceRequest(id: string): Promise<StoredDeviceRequest | null>;
   /** Every request of the account, expired ones included (the handler filters them). */
   listDeviceRequests(accountId: string): Promise<StoredDeviceRequest[]>;

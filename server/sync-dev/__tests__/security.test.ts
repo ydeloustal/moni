@@ -15,6 +15,7 @@ import { memorySyncStore, type SyncStore } from '@/features/sync/services/syncSt
 import type { SyncTransport } from '@/features/sync/services/transport';
 import type { BudgetState } from '@/types/domain';
 import { fictitiousBudget, fictitiousTx, FICTITIOUS_MARKER } from '../fictitiousBudget';
+import { memoryRepository } from '../../sync-core/memoryRepository';
 import { createDevSyncServer, storeContains, type DevSyncServer } from '../handler';
 
 const TODAY = '2026-12-14';
@@ -171,6 +172,48 @@ describe('recovery key sealed by the password', () => {
     const laptop = client(22);
     expect(await laptop.joinWithPassword(wrapKey)).toBe('joined');
     expect((await laptop.sync(null, TODAY)).state).toEqual(budget);
+  });
+});
+
+describe('recovery code while a rotation is pending', () => {
+  it('the last device left: the recovery code joins, completes the rotation and seals the code', async () => {
+    const { server, client } = setup();
+    const { wrapKey } = await keys('Fictif-2026');
+    const phone = client(11);
+    const budget = fictitiousBudget(TODAY);
+    const { recoveryCode } = await phone.createAccount(budget);
+    await phone.leave();
+    expect(account(server).logState.rotationPending).toBe(true);
+
+    const laptop = client(22);
+    await laptop.restoreWithRecoveryCode(recoveryCode, { sealWith: wrapKey });
+    expect(account(server).logState).toMatchObject({ epoch: 2, rotationPending: false });
+    // The seal opens with the password and holds the same recovery key.
+    expect(await laptop.recoverySealState(wrapKey)).toBe('ok');
+    expect(await client(33).joinWithPassword(wrapKey)).toBe('joined');
+    expect((await laptop.sync(null, TODAY)).state).toEqual(budget);
+  });
+
+  it('a seal refused by the server never fails a join that succeeded', async () => {
+    const { server, client } = setup();
+    const { wrapKey } = await keys('Fictif-2026');
+    const { recoveryCode } = await client(11).createAccount(fictitiousBudget(TODAY));
+    const refusing: SyncTransport = async request =>
+      request.path.endsWith('/recovery-seal')
+        ? { status: 500, body: { error: 'bad-request', detail: 'down' } }
+        : roundTrip(await server.handle(roundTrip(request), { userId: 'alice' }));
+    const laptop = createSyncClient({
+      transport: refusing,
+      store: memorySyncStore(),
+      serverId: SERVER_ID,
+      random: seededRandom(22),
+      now: () => Date.UTC(2026, 11, 14, 9),
+      acknowledge: DRAFT_PROTOCOL_ACK,
+    });
+    await expect(
+      laptop.restoreWithRecoveryCode(recoveryCode, { sealWith: wrapKey }),
+    ).resolves.toBeTruthy();
+    expect((await laptop.status()).linked).toBe(true);
   });
 });
 
@@ -360,6 +403,73 @@ describe('device requests (6-digit code)', () => {
       { userId: 'bob' },
     );
     expect(asBob.status).toBe(404);
+  });
+
+  async function approved(client: ReturnType<typeof setup>['client']) {
+    const { phone, budget } = await linkedPhone(client);
+    const laptop = client(22);
+    await laptop.requestDevice();
+    await phone.deviceRequests();
+    await laptop.checkDeviceRequest();
+    const [ready] = await phone.deviceRequests();
+    return { phone, budget, laptop, ready };
+  }
+
+  it('keeps the keys of a device approved just before its request expired', async () => {
+    const { client, advance } = setup();
+    const { phone, budget, laptop, ready } = await approved(client);
+    await phone.approveDeviceRequest(ready.id);
+    advance(11 * 60 * 1000);
+    // The request is gone (404), but the signed log says the laptop was added by the phone.
+    expect(await laptop.checkDeviceRequest()).toEqual({ state: 'paired' });
+    expect((await laptop.sync(null, TODAY)).state).toEqual(budget);
+  });
+
+  it('forgets an expired request that was never approved', async () => {
+    const { client, advance } = setup();
+    const { laptop } = await approved(client);
+    advance(11 * 60 * 1000);
+    expect(await laptop.checkDeviceRequest()).toEqual({ state: 'declined' });
+    expect((await laptop.status()).linked).toBe(false);
+  });
+
+  it('a cancelled request is closed on the server: no device can approve it any more', async () => {
+    const { client } = setup();
+    const { phone, laptop, ready } = await approved(client);
+    expect(await laptop.cancelDeviceRequest()).toBe('cancelled');
+    expect(await phone.deviceRequests()).toEqual([]);
+    await expect(phone.approveDeviceRequest(ready.id)).rejects.toMatchObject({ status: 404 });
+    expect((await phone.devices()).filter(d => d.active)).toHaveLength(1);
+  });
+
+  it('cancelled after the approval: the device keeps its keys instead of staying a ghost', async () => {
+    const { client } = setup();
+    const { phone, budget, laptop, ready } = await approved(client);
+    await phone.approveDeviceRequest(ready.id);
+    expect(await laptop.cancelDeviceRequest()).toBe('paired');
+    expect((await laptop.sync(null, TODAY)).state).toEqual(budget);
+  });
+
+  it('two answers at the same moment: only one is written (compare-and-set)', async () => {
+    const { server, client } = setup();
+    await approved(client);
+    const [request] = [...server.store.deviceRequests.values()];
+    expect(request.requesterNonce).not.toBeNull();
+    const repo = memoryRepository();
+    repo.store.deviceRequests.set(request.id, request);
+    const stale = { ...request, requesterNonce: null };
+    expect(await repo.updateDeviceRequest({ ...request, status: 'declined' }, stale)).toBe(false);
+    expect(repo.store.deviceRequests.get(request.id)?.status).toBe('pending');
+    expect(await repo.updateDeviceRequest({ ...request, status: 'declined' }, request)).toBe(true);
+
+    // Through the server: two cancels race, the request is closed once, the loser gets a conflict.
+    const cancel = () =>
+      server.handle(
+        { method: 'POST', path: `/v0/device-requests/${request.id}/cancel`, body: {} },
+        { userId: 'alice' },
+      );
+    const answers = await Promise.all([cancel(), cancel()]);
+    expect(answers.map(a => a.status).sort()).toEqual([200, 409]);
   });
 
   it('expires after 10 minutes and limits open requests', async () => {
