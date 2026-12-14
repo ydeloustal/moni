@@ -3,10 +3,14 @@ import { createPinRecord, FREE_ATTEMPTS, parsePinRecord, PIN_ITERATIONS } from '
 import {
   checkPin,
   clearLock,
+  getAutoLockDelay,
   hasPin,
   isBiometricsEnabled,
+  removePin,
+  setAutoLockDelay,
   setBiometricsEnabled,
   setPin,
+  subscribeLockChanges,
 } from '../lockService';
 
 jest.mock('@/services/secure/secureStorage', () => {
@@ -66,5 +70,35 @@ describe('lock service', () => {
     expect(await isBiometricsEnabled()).toBe(true);
     await setBiometricsEnabled(false);
     expect(await isBiometricsEnabled()).toBe(false);
+  });
+
+  it('keeps the PIN of an existing installation and gives it the default delay (5 minutes)', async () => {
+    const old = await createPinRecord('482915', n => new Uint8Array(n).fill(5));
+    await secureStorage.set('moni.lock.pin.v1', JSON.stringify(old));
+    expect(await getAutoLockDelay()).toBe(300_000);
+    await setAutoLockDelay(60_000);
+    expect(await getAutoLockDelay()).toBe(60_000);
+    expect(await hasPin()).toBe(true);
+    expect(await checkPin('482915')).toEqual({ ok: true });
+  });
+
+  it('turns the lock off only with the current PIN', async () => {
+    await setPin('482915');
+    expect(await removePin('000001')).toMatchObject({ ok: false, failures: 1 });
+    expect(await hasPin()).toBe(true);
+    expect(await removePin('482915')).toEqual({ ok: true });
+    expect(await hasPin()).toBe(false);
+  });
+
+  it('tells the app when the lock settings change', async () => {
+    const listener = jest.fn();
+    const unsubscribe = subscribeLockChanges(listener);
+    await setPin('482915');
+    await setAutoLockDelay(0);
+    await removePin('482915');
+    expect(listener).toHaveBeenCalledTimes(3);
+    unsubscribe();
+    await setPin('482915');
+    expect(listener).toHaveBeenCalledTimes(3);
   });
 });

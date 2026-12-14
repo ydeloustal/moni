@@ -10,6 +10,11 @@ import {
   recordFailure,
   remainingWait,
   shouldRelock,
+  autoLockLabel,
+  DEFAULT_AUTO_LOCK_MS,
+  isSessionValid,
+  parseAutoLockDelay,
+  parseUnlockSession,
   verifyPin,
   waitAfter,
 } from '../pin';
@@ -69,8 +74,40 @@ describe('throttling', () => {
   });
 
   it('re-locks after a minute in the background', () => {
-    expect(shouldRelock(null, 10)).toBe(false);
-    expect(shouldRelock(0, 59_999)).toBe(false);
-    expect(shouldRelock(0, 60_000)).toBe(true);
+    expect(shouldRelock(null, 10, 60_000)).toBe(false);
+    expect(shouldRelock(0, 59_999, 60_000)).toBe(false);
+    expect(shouldRelock(0, 60_000, 60_000)).toBe(true);
+    // "Immediately": any time in the background is enough.
+    expect(shouldRelock(1000, 1000, 0)).toBe(true);
+  });
+});
+
+describe('automatic lock delay', () => {
+  it('reads a known delay and falls back to 5 minutes otherwise', () => {
+    expect(parseAutoLockDelay(null)).toBe(DEFAULT_AUTO_LOCK_MS);
+    expect(DEFAULT_AUTO_LOCK_MS).toBe(300_000);
+    expect(parseAutoLockDelay('0')).toBe(0);
+    expect(parseAutoLockDelay('3600000')).toBe(3_600_000);
+    expect(parseAutoLockDelay('')).toBe(DEFAULT_AUTO_LOCK_MS);
+    expect(parseAutoLockDelay('12345')).toBe(DEFAULT_AUTO_LOCK_MS);
+    expect(parseAutoLockDelay('abc')).toBe(DEFAULT_AUTO_LOCK_MS);
+    expect(autoLockLabel(60_000)).toBe('après 1 minute');
+  });
+});
+
+describe('web unlock session', () => {
+  it('holds a deadline only and refuses anything odd', () => {
+    expect(parseUnlockSession(null)).toBeNull();
+    expect(parseUnlockSession('{')).toBeNull();
+    expect(parseUnlockSession('{"v":1,"until":"x"}')).toBeNull();
+    expect(parseUnlockSession('{"v":1,"until":5000}')).toEqual({ v: 1, until: 5000 });
+  });
+
+  it('is valid until its deadline, never further than the longest delay', () => {
+    const session = { v: 1 as const, until: 10_000 };
+    expect(isSessionValid(session, 9_999)).toBe(true);
+    expect(isSessionValid(session, 10_000)).toBe(false);
+    expect(isSessionValid(null, 0)).toBe(false);
+    expect(isSessionValid({ v: 1, until: 2 * 3_600_000 }, 0)).toBe(false);
   });
 });

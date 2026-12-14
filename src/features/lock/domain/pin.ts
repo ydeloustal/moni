@@ -123,8 +123,63 @@ export function recordFailure(throttle: Throttle, now: number): Throttle {
 export const remainingWait = (throttle: Throttle, now: number): number =>
   Math.max(0, throttle.lockedUntil - now);
 
-/** Re-lock when the app comes back after this long in the background. */
-export const RELOCK_AFTER_MS = 60_000;
+/** Automatic lock delays offered to the user (time spent in the background, or since the tab was left). */
+export const AUTO_LOCK_DELAYS = [
+  { ms: 0, label: 'Immédiat', long: 'immédiatement' },
+  { ms: 60_000, label: '1 min', long: 'après 1 minute' },
+  { ms: 5 * 60_000, label: '5 min', long: 'après 5 minutes' },
+  { ms: 15 * 60_000, label: '15 min', long: 'après 15 minutes' },
+  { ms: 60 * 60_000, label: '1 h', long: 'après 1 heure' },
+] as const;
 
-export const shouldRelock = (backgroundedAt: number | null, now: number): boolean =>
-  backgroundedAt !== null && now - backgroundedAt >= RELOCK_AFTER_MS;
+export type AutoLockDelay = (typeof AUTO_LOCK_DELAYS)[number]['ms'];
+
+/** Default delay, also used by installations made before the setting existed. */
+export const DEFAULT_AUTO_LOCK_MS: AutoLockDelay = 5 * 60_000;
+
+export function parseAutoLockDelay(raw: string | null): AutoLockDelay {
+  const value = Number(raw);
+  const known = AUTO_LOCK_DELAYS.find(d => raw !== null && raw !== '' && d.ms === value);
+  return known ? known.ms : DEFAULT_AUTO_LOCK_MS;
+}
+
+export const autoLockLabel = (delay: number): string =>
+  AUTO_LOCK_DELAYS.find(d => d.ms === delay)?.long ?? '';
+
+/** Re-lock when the app comes back after at least `delayMs` in the background. */
+export const shouldRelock = (
+  backgroundedAt: number | null,
+  now: number,
+  delayMs: number,
+): boolean => backgroundedAt !== null && now - backgroundedAt >= delayMs;
+
+/**
+ * Web: "unlocked" state kept in the tab's sessionStorage, so a reload does not ask for the PIN again.
+ * It holds a deadline only: never the PIN nor its hash.
+ */
+export interface UnlockSession {
+  v: 1;
+  /** Epoch ms after which the tab must be unlocked again. */
+  until: number;
+}
+
+export function parseUnlockSession(raw: string | null): UnlockSession | null {
+  if (!raw) return null;
+  try {
+    const s = JSON.parse(raw) as Partial<UnlockSession>;
+    if (s.v !== 1 || typeof s.until !== 'number' || !Number.isFinite(s.until)) return null;
+    return { v: 1, until: s.until };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True while the session is valid. A deadline further away than the longest delay is refused: it was not
+ * written by Moni (or the clock went back), and staying locked is the safe choice.
+ */
+export function isSessionValid(session: UnlockSession | null, now: number): boolean {
+  if (!session) return false;
+  const longest = AUTO_LOCK_DELAYS[AUTO_LOCK_DELAYS.length - 1].ms;
+  return now < session.until && session.until - now <= longest;
+}

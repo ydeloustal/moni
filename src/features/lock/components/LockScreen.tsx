@@ -55,7 +55,7 @@ function Frame({
   );
 }
 
-/** First launch: mandatory PIN creation (entered twice). */
+/** PIN creation (entered twice): turning the lock on, or a new PIN after the current one. */
 export function PinSetup({
   onDone,
   title = 'Crée ton code',
@@ -182,7 +182,7 @@ export function PinUnlock({
     const ok = await confirm({
       title: 'Code oublié ?',
       message:
-        'Le code ne peut pas être récupéré. Tu peux effacer toutes les données de cet appareil, créer un nouveau code, puis restaurer une sauvegarde .moni depuis les Réglages.',
+        'Le code ne peut pas être récupéré. Tu peux effacer toutes les données de cet appareil, puis restaurer une sauvegarde .moni depuis les Réglages et créer un nouveau code dans Réglages › Sécurité.',
       confirmLabel: 'Tout effacer',
       destructive: true,
     });
@@ -190,7 +190,7 @@ export function PinUnlock({
     await budgetStore.wipe();
     await clearPreferences().catch(() => undefined);
     await clearLock();
-    onUnlocked(); // the gate sees that no PIN exists anymore and asks for a new one
+    onUnlocked(); // no PIN anymore: the app opens without a lock
   }
 
   const b = biometric ? BIOMETRIC[biometric] : null;
