@@ -13,26 +13,52 @@ async function accessToken(): Promise<string | null> {
   return data.session?.access_token ?? null;
 }
 
+/** Longest wait for one request (answer included): past it, the request is dropped and retried later. */
+export const REQUEST_TIMEOUT_MS = 25_000;
+
+/** A request that got no complete answer in time. The automatic sync treats it as a passing failure. */
+export class SyncTimeoutError extends Error {
+  constructor() {
+    super('Sync request timed out.');
+    this.name = 'TimeoutError';
+  }
+}
+
 async function call(path: string, init: RequestInit): Promise<ApiResponse> {
   if (!backendConfig) throw new Error('Moni accounts are not part of this build.');
   const token = await accessToken();
   if (!token) return { status: 401, body: { error: 'unauthorized', detail: 'signed out' } };
-  const response = await fetch(`${backendConfig.supabaseUrl}/functions/v1/sync${path}`, {
-    ...init,
-    headers: {
-      ...(init.headers as Record<string, string>),
-      accept: 'application/json',
-      apikey: backendConfig.publishableKey,
-      authorization: `Bearer ${token}`,
-    },
-  });
-  let body: unknown = null;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
   try {
-    body = await response.json();
-  } catch {
-    body = { error: 'bad-request', detail: 'invalid JSON from server' };
+    const response = await fetch(`${backendConfig.supabaseUrl}/functions/v1/sync${path}`, {
+      ...init,
+      signal: controller.signal,
+      headers: {
+        ...(init.headers as Record<string, string>),
+        accept: 'application/json',
+        apikey: backendConfig.publishableKey,
+        authorization: `Bearer ${token}`,
+      },
+    });
+    let body: unknown = null;
+    try {
+      body = await response.json();
+    } catch (error) {
+      if (timedOut) throw error;
+      body = { error: 'bad-request', detail: 'invalid JSON from server' };
+    }
+    return { status: response.status, body };
+  } catch (error) {
+    if (timedOut) throw new SyncTimeoutError();
+    throw error;
+  } finally {
+    clearTimeout(timer);
   }
-  return { status: response.status, body };
 }
 
 export const syncTransport: SyncTransport = request =>
