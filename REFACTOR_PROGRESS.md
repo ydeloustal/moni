@@ -5,16 +5,16 @@ Ce fichier permet de reprendre le travail sans refaire l'audit. Il est mis à jo
 
 ## État des phases
 
-| Phase | État |
-| --- | --- |
-| 0. Préparation (branche, sauvegarde du travail non commité) | Fait : commit `7f7b119` (PIN plus rapide, trouvé non commité) |
-| 1. Audit | Fait (ci-dessous) |
-| 2. Architecture cible | Fait (ci-dessous) |
-| 3. Planification et répartition | Fait (ci-dessous) |
-| 4. Développement | Fait : agents A (UX/PIN), B1 (comptes/sécurité), B2 (moteur de synchro) |
-| 5. Intégration | Fait (`57ade1b`, `7a0acf5`, `77ce3f2`) : 522 tests, tsc, lint OK |
-| 6. Contrôle qualité (agent `moni-qa-reviewer`) | En cours : audit 1 |
-| 7. Finalisation (docs, bilan) | À faire |
+| Phase                                                       | État                                                                             |
+| ----------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| 0. Préparation (branche, sauvegarde du travail non commité) | Fait : commit `7f7b119` (PIN plus rapide, trouvé non commité)                    |
+| 1. Audit                                                    | Fait (ci-dessous)                                                                |
+| 2. Architecture cible                                       | Fait (ci-dessous)                                                                |
+| 3. Planification et répartition                             | Fait (ci-dessous)                                                                |
+| 4. Développement                                            | Fait : agents A (UX/PIN), B1 (comptes/sécurité), B2 (moteur de synchro)          |
+| 5. Intégration                                              | Fait (`57ade1b`, `7a0acf5`, `77ce3f2`) : 522 tests, tsc, lint OK                 |
+| 6. Contrôle qualité (agent `moni-qa-reviewer`)              | Audit 1 NON VALIDÉ (1 C, 2 É, 3 M, 8 F) → 14 corrections → contre-audit en cours |
+| 7. Finalisation (docs, bilan)                               | À faire                                                                          |
 
 ## 1. Audit
 
@@ -32,18 +32,18 @@ Ce fichier permet de reprendre le travail sans refaire l'audit. Il est mis à jo
 
 ### Problèmes identifiés
 
-| # | Problème | Gravité | Décision |
-| --- | --- | --- | --- |
-| P1 | 2FA (TOTP) **obligatoire** : l'Edge Function refuse tout jeton non `aal2` | UX élevée | Rendre facultative (§2.2) |
-| P2 | Ajout d'un appareil = QR depuis un autre appareil **ou** code de secours : complexe | UX élevée | Connexion = appareil ajouté (§2.3) |
-| P3 | Pas de liste des appareils ni de **révocation** ; pas de rotation de clé côté client | Sécurité élevée | Implémenter (§2.4) |
-| P4 | Bouton « Synchroniser maintenant » ; pas de récupération périodique des modifications des autres appareils, pas de reprise sur erreur, pas d'indicateur d'état | UX/fiabilité élevée | Moteur de synchro automatique (§2.5) |
-| P5 | Web : le PIN est redemandé **à chaque actualisation** (état de déverrouillage en mémoire seulement) ; PIN imposé au premier lancement | UX élevée | Verrouillage facultatif + persistance par onglet (§2.6) |
-| P6 | Web : page Réglages (et autres pages) ouverte directement = **pas de bouton retour** vers le tableau de bord | UX élevée | Retour systématique (§2.7) |
-| P7 | Déconnexion : les clés de l'appareil restent liées à l'ancien compte ; reconnexion avec un autre compte = état incohérent | Fiabilité moyenne | Lier l'état de synchro à l'utilisateur, l'oublier si l'utilisateur change |
-| P8 | Récupération par code de secours sans délai ni alerte (SYNC_PROTOCOLE § 9.3) | Sécurité moyenne | Alerte dans la liste des appareils (nouvel appareil visible) ; délai documenté comme limite |
-| P9 | Edge Function connectée avec le rôle `postgres` | Sécurité moyenne | Documenté (action manuelle : rôle dédié) |
-| P10 | Le service worker garde l'ancienne version jusqu'à fermeture de tous les onglets | UX moyenne | Proposer « Nouvelle version disponible » (agent A) |
+| #   | Problème                                                                                                                                                       | Gravité             | Décision                                                                                    |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------- |
+| P1  | 2FA (TOTP) **obligatoire** : l'Edge Function refuse tout jeton non `aal2`                                                                                      | UX élevée           | Rendre facultative (§2.2)                                                                   |
+| P2  | Ajout d'un appareil = QR depuis un autre appareil **ou** code de secours : complexe                                                                            | UX élevée           | Connexion = appareil ajouté (§2.3)                                                          |
+| P3  | Pas de liste des appareils ni de **révocation** ; pas de rotation de clé côté client                                                                           | Sécurité élevée     | Implémenter (§2.4)                                                                          |
+| P4  | Bouton « Synchroniser maintenant » ; pas de récupération périodique des modifications des autres appareils, pas de reprise sur erreur, pas d'indicateur d'état | UX/fiabilité élevée | Moteur de synchro automatique (§2.5)                                                        |
+| P5  | Web : le PIN est redemandé **à chaque actualisation** (état de déverrouillage en mémoire seulement) ; PIN imposé au premier lancement                          | UX élevée           | Verrouillage facultatif + persistance par onglet (§2.6)                                     |
+| P6  | Web : page Réglages (et autres pages) ouverte directement = **pas de bouton retour** vers le tableau de bord                                                   | UX élevée           | Retour systématique (§2.7)                                                                  |
+| P7  | Déconnexion : les clés de l'appareil restent liées à l'ancien compte ; reconnexion avec un autre compte = état incohérent                                      | Fiabilité moyenne   | Lier l'état de synchro à l'utilisateur, l'oublier si l'utilisateur change                   |
+| P8  | Récupération par code de secours sans délai ni alerte (SYNC_PROTOCOLE § 9.3)                                                                                   | Sécurité moyenne    | Alerte dans la liste des appareils (nouvel appareil visible) ; délai documenté comme limite |
+| P9  | Edge Function connectée avec le rôle `postgres`                                                                                                                | Sécurité moyenne    | Documenté (action manuelle : rôle dédié)                                                    |
+| P10 | Le service worker garde l'ancienne version jusqu'à fermeture de tous les onglets                                                                               | UX moyenne          | Proposer « Nouvelle version disponible » (agent A)                                          |
 
 ### Risques pour les données existantes
 
@@ -57,6 +57,7 @@ Ce fichier permet de reprendre le travail sans refaire l'audit. Il est mis à jo
 
 Deux modes indépendants sur une base commune (`BudgetRepository`, budget local toujours source de vérité sur
 l'appareil) :
+
 - **Mode A (sans compte)** : inchangé, plus le transfert QR conservé et accessible même connecté.
 - **Mode B (avec compte)** : connexion classique ; la synchro chiffrée s'active et tourne seule.
 
@@ -73,6 +74,7 @@ l'appareil) :
 
 Modèle « clé de compte scellée par le mot de passe » (même famille que Bitwarden / 1Password, sans cryptographie
 maison) :
+
 - Du mot de passe, l'appareil dérive avec **scrypt** (sel = e-mail normalisé + constante Moni) deux secrets
   indépendants par HKDF : `authSecret` (envoyé à Supabase **à la place du mot de passe**, que le serveur ne voit
   donc jamais) et `wrapKey` (ne quitte jamais l'appareil).
@@ -121,13 +123,14 @@ maison) :
 
 ## 3. Répartition (agents)
 
-| Agent | Périmètre (fichiers) | Interdit |
-| --- | --- | --- |
-| A — UX/PIN/navigation | `app/_layout.tsx`, `app/(tabs)/**`, `src/features/lock/**`, `src/features/settings/**`, `src/components/**`, `scripts/build-pwa.mjs`, `src/services/pwa/**` | comptes, synchro, serveur |
-| B — Comptes/sécurité/synchro | `src/features/account/**`, `src/features/sync/**`, `src/services/backend/**`, `server/**`, `supabase/**`, `app/moni-account.tsx`, `app/security.tsx` (nouveau) | fichiers de A |
-| QA — `moni-qa-reviewer` | lecture seule, tests | toute modification |
+| Agent                        | Périmètre (fichiers)                                                                                                                                           | Interdit                  |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| A — UX/PIN/navigation        | `app/_layout.tsx`, `app/(tabs)/**`, `src/features/lock/**`, `src/features/settings/**`, `src/components/**`, `scripts/build-pwa.mjs`, `src/services/pwa/**`    | comptes, synchro, serveur |
+| B — Comptes/sécurité/synchro | `src/features/account/**`, `src/features/sync/**`, `src/services/backend/**`, `server/**`, `supabase/**`, `app/moni-account.tsx`, `app/security.tsx` (nouveau) | fichiers de A             |
+| QA — `moni-qa-reviewer`      | lecture seule, tests                                                                                                                                           | toute modification        |
 
 Contrats entre A et B :
+
 - `LockSettings` reste exporté par `@/features/lock/components/LockSettings`, sans prop obligatoire (B l'affiche dans
   la page Sécurité).
 - B crée la route `app/security.tsx` ; A l'ajoute aux pages de `_layout.tsx` (titre « Sécurité ») et y mène depuis
@@ -146,11 +149,11 @@ Contrats entre A et B :
   vérifier qu'un `replaceAll` issu de la synchro ne relance pas une synchro inutile.
 - Agent A terminé et intégré (`7ccd3b9`) : PIN facultatif (code existant conservé), délai 0/1/5/15/60 min (défaut
   5 min), « Verrouiller maintenant », session Web en `sessionStorage` (`{v, until}` seulement, ≤ 1 h), ancre `(tabs)`
-  + « Accueil » quand l'historique est vide, Réglages réorganisés (Sécurité, Compte, Mes données avec QR, Budget…),
-  bandeau « Nouvelle version disponible » (sw.js sans skipWaiting automatique). Après fusion : tsc, lint OK,
-  454 tests OK. `app/security.tsx` est provisoire (remplacé par celui de B1). À reprendre à l'intégration :
-  `TransferReceiveScreen` (`router.replace('/')` → `goHome()`), `CategoryScreen` (retour vers `/categories`),
-  `CAHIER_DES_CHARGES.md` (« verrouillage après une minute »), « Effacer toutes mes données » garde le code.
+  - « Accueil » quand l'historique est vide, Réglages réorganisés (Sécurité, Compte, Mes données avec QR, Budget…),
+    bandeau « Nouvelle version disponible » (sw.js sans skipWaiting automatique). Après fusion : tsc, lint OK,
+    454 tests OK. `app/security.tsx` est provisoire (remplacé par celui de B1). À reprendre à l'intégration :
+    `TransferReceiveScreen` (`router.replace('/')` → `goHome()`), `CategoryScreen` (retour vers `/categories`),
+    `CAHIER_DES_CHARGES.md` (« verrouillage après une minute »), « Effacer toutes mes données » garde le code.
 - Agent B1 terminé et intégré (`57ade1b`, conflit `app/security.tsx` résolu en faveur de la vraie page) :
   2FA facultative (aal2 exigé seulement avec un facteur TOTP vérifié, cache 10 s), 10 codes de récupération 2FA
   (80 bits, SHA-256), scrypt N=2^15 r=8 p=1 → `authSecret` (« Mn1- » + base64url) et `wrapKey`, clé de secours
@@ -160,3 +163,12 @@ Contrats entre A et B :
   `20261214170000_security.sql` (retour arrière documenté), appliquée seulement en local. e2e local : 25 vérifs OK.
 - Intégration : indicateur dans Réglages → Compte, `goHome()` après réception QR, retour catégories,
   synchros d'après-action passées par le moteur (`requestAccountSync`), redémarrage du moteur après liaison.
+- Audit QA n°1 (`docs/QA_AUDIT.md`) : NON VALIDÉ. Critique C1 (repli vers le mot de passe brut), Élevés E1
+  (budget d'un autre utilisateur versé dans un compte) et E2 (actions bloquées derrière le moteur, pas de délai
+  réseau), + M1–M3, F1–F8.
+- Corrections (`eb33ae9`…`5e82a78`) : repli supprimé (comptes de bêta → « Mot de passe oublié »), propriétaire du
+  budget local + choix explicite (fusionner / remplacer avec copie / annuler), délai 25 s par requête,
+  `syncAfterChange` non bloquant, jonction par code de secours pendant une rotation, avertissement dernier
+  appareil Google, PIN existant garde 60 s, synchro non relancée par son propre `replaceAll`, écritures sérialisées
+  et fermées après `forget`, demandes d'appareil en compare-and-set + annulation serveur, `refreshSession` vérifié,
+  mot de passe redemandé avant suppression, mise à jour PWA ≤ 1/jour, scrypt séquentiel. 556 tests, e2e local OK.
