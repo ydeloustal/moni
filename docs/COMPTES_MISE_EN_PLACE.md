@@ -6,14 +6,14 @@
 
 ## Ce qui existe
 
-| Partie            | Où                                              | Rôle                                                                                             |
-| ----------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| Schéma            | `supabase/migrations/`                          | Schéma `sync` fermé à l'API (RLS, aucun droit pour `anon` et `authenticated`)                    |
-| Auth              | `supabase/config.jsonc`, `templates/`           | E-mail + mot de passe (10 car., maj./min./chiffres), Google, TOTP, codes à 6 chiffres par e-mail |
-| API de synchro    | `supabase/functions/sync/`                      | Exige un JWT `aal2` (TOTP validé) et la signature de l'appareil ; suppression du compte          |
-| Règles du serveur | `server/sync-core/`                             | Partagées avec le serveur de dev ; copiées dans `_shared` par `npm run supabase:shared`          |
-| Réseau de l'app   | `src/services/backend/`                         | Seul endroit autorisé à faire du réseau (lint + test)                                            |
-| Écrans            | `src/features/account/`, `app/moni-account.tsx` | Réglages → Compte Moni                                                                           |
+| Partie            | Où                                                                  | Rôle                                                                                               |
+| ----------------- | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Schéma            | `supabase/migrations/`                                              | Schéma `sync` fermé à l'API (RLS, aucun droit pour `anon` et `authenticated`)                      |
+| Auth              | `supabase/config.jsonc`, `templates/`                               | E-mail + mot de passe (dérivé sur l'appareil), Google, TOTP **facultatif**, codes par e-mail       |
+| API de synchro    | `supabase/functions/sync/`                                          | JWT `aal2` seulement si l'utilisateur a un TOTP, signature de l'appareil ; codes 2FA ; suppression |
+| Règles du serveur | `server/sync-core/`                                                 | Partagées avec le serveur de dev ; copiées dans `_shared` par `npm run supabase:shared`            |
+| Réseau de l'app   | `src/services/backend/`                                             | Seul endroit autorisé à faire du réseau (lint + test)                                              |
+| Écrans            | `src/features/account/`, `app/moni-account.tsx`, `app/security.tsx` | Réglages → Compte Moni ; Réglages → Sécurité                                                       |
 
 Tout est derrière le drapeau de build `EXPO_PUBLIC_MONI_ACCOUNTS=1`. Sans lui, l'app est identique à avant
 (INTERNET bloqué sur Android, rien d'appelé). Le Web reste hors ligne dans tous les cas.
@@ -26,8 +26,14 @@ npx supabase functions serve sync
 npm run supabase:e2e
 ```
 
-Le test vérifie : session sans TOTP refusée, TOTP → `aal2`, création et envoi, isolation entre utilisateurs,
-restauration par code de secours, aucune donnée lisible en base, suppression en cascade. Les e-mails locaux
+Après une nouvelle migration, l'appliquer à la stack locale : `npx supabase migration up`.
+
+Le test vérifie : Supabase ne reçoit jamais le mot de passe, session sans TOTP acceptée tant que la 2FA est
+désactivée, création avec la clé de secours scellée, ajout d'un appareil par le mot de passe seul, demande
+d'appareil (même code sur les deux écrans), isolation entre utilisateurs, révocation (nouvelle clé, appareil
+refusé), nouveau code de secours (l'ancien refusé), 2FA activée (`aal1` refusé) puis retirée par un code de
+récupération, aucune donnée lisible en base, suppression en cascade. Il dure une vingtaine de secondes (il
+attend l'expiration du cache « a un TOTP »). Les e-mails locaux
 arrivent dans Mailpit : http://127.0.0.1:54324.
 
 ## Mise en production (à faire)
@@ -68,11 +74,38 @@ la production perd ces réglages. Les secrets (clé SMTP, secret Google) se sais
 Pour publier sur le Play Store, ajouter au client Android Google la SHA-1 de la clé de signature
 d'application de Google Play (Play Console → Intégrité de l'application).
 
+## Refonte « sécurité » du 14/12/2026 : à déployer (rien n'est déployé)
+
+Testé uniquement contre la stack locale. Pour la production, dans cet ordre :
+
+1. **Migration** `20261214170000_security.sql` (additive : colonne `sync.accounts.recovery_seal`, tables
+   `sync.device_requests` et `sync.mfa_recovery_codes`, tâche `pg_cron` de purge) :
+   `npx supabase db push` après `npx supabase link`. **Retour arrière** (perd seulement les blocs scellés,
+   les demandes ouvertes et les codes 2FA) :
+   ```sql
+   select cron.unschedule('sync-purge-device-requests');
+   drop table if exists sync.mfa_recovery_codes;
+   drop table if exists sync.device_requests;
+   alter table sync.accounts drop column if exists recovery_seal;
+   ```
+2. **Fonction** : `node scripts/sync-edge-shared.mjs --check`, puis `npx supabase functions deploy sync`. La
+   fonction lit les facteurs par l'API admin (clé `service_role`, déjà fournie par Supabase).
+3. **App** : nouveau build bêta (les comptes existants basculent vers `authSecret` à leur prochaine connexion ;
+   leur TOTP est gardé ; leur appareil lié remplace sa clé de secours et montre un nouveau code).
+4. **Réglages Auth** (tableau de bord) : la protection contre les mots de passe divulgués n'a plus d'effet
+   (Supabase reçoit `authSecret`) ; les règles de force sont vérifiées par l'app. Rien à changer dans
+   `config.jsonc` (la 2FA reste activable, elle n'est simplement plus exigée par la fonction).
+5. **Mesurer scrypt** (N = 2^15, r = 8, p = 1) sur un Android d'entrée de gamme (build de bêta) : la connexion
+   doit rester sous quelques secondes. Sinon, ajuster avant d'ouvrir la bêta (SYNC_PROTOCOLE § 15.1).
+6. **Navigation** : la route `/security` existe ; l'intégration la relie aux Réglages (`app/_layout.tsx`).
+
+Analyse des menaces et limites : [SECURITE.md](SECURITE.md).
+
 ## Limites connues
 
 - **Relecture cryptographique** du format 1 obligatoire avant toute donnée réelle (SYNC_PROTOCOLE.md § 14).
-- **Récupération par code de secours** : pas encore de délai ni d'alerte aux autres appareils (§ 9.3). La
-  double authentification limite le risque en attendant.
+- **Récupération par code de secours ou par mot de passe** : pas de délai ni d'alerte aux autres appareils
+  (§ 9.3) ; le nouvel appareil apparaît dans la liste des appareils. La 2FA, facultative, limite le risque.
 - **Limites de débit** de l'API de synchro : celles de Supabase seulement ; à ajouter avant l'ouverture.
 - L'Edge Function se connecte à la base avec le rôle `postgres` : prévoir un rôle dédié limité au schéma `sync`.
-- Le compte n'existe pas sur le Web (D13, étape 7).
+- Web : pas de trousseau, clés dans le stockage du navigateur ([SECURITE.md](SECURITE.md) § 3.6).

@@ -1,0 +1,193 @@
+# Sécurité des comptes Moni : analyse des menaces
+
+_Rédigé le 14 décembre 2026, avec la refonte « comptes » (2FA facultative, ajout automatique des appareils,
+révocation). Complète [SYNC_PROTOCOLE.md](SYNC_PROTOCOLE.md) (le format chiffré) et
+[COMPTES_MISE_EN_PLACE.md](COMPTES_MISE_EN_PLACE.md) (le déploiement). Le format de synchro reste un
+**brouillon** jusqu'à sa relecture cryptographique : bêta fermée, données fictives seulement._
+
+## 1. Ce qu'on protège, et où cela vit
+
+Le compte est **facultatif** : sans compte, rien ne sort de l'appareil. Avec un compte, le budget est chiffré
+sur l'appareil avant tout envoi ; le serveur (Supabase, Paris) ne garde que des objets chiffrés.
+
+| Secret                                  | Où il vit                                                   | Qui peut l'utiliser               |
+| --------------------------------------- | ----------------------------------------------------------- | --------------------------------- |
+| Budget en clair                         | L'appareil (SQLite, IndexedDB sur le Web)                   | L'appareil                        |
+| Clés de données (une par époque)        | Trousseau de l'appareil ; serveur sous forme d'enveloppes   | Les appareils membres de l'époque |
+| Clés de l'appareil (signature, échange) | Trousseau (iOS/Android : « cet appareil seulement »)        | L'appareil                        |
+| Mot de passe                            | **Nulle part** : seulement saisi                            | L'utilisateur                     |
+| `authSecret` (dérivé du mot de passe)   | Supabase (haché par bcrypt)                                 | Supabase Auth, pour la connexion  |
+| `wrapKey` (dérivée du mot de passe)     | **Mémoire** de l'appareil, le temps de rejoindre la synchro | L'appareil                        |
+| Clé de secours `RK` (code de secours)   | Papier de l'utilisateur ; serveur **scellée par `wrapKey`** | Qui a le code, ou le mot de passe |
+| Session Supabase                        | Trousseau (Web : stockage du navigateur)                    | L'appareil connecté               |
+| Facteur TOTP (si activé)                | Supabase et l'application d'authentification                | L'utilisateur                     |
+| Codes de récupération 2FA               | Papier de l'utilisateur ; serveur : empreintes SHA-256      | Qui a un code (une fois)          |
+
+## 2. Décisions de cette refonte
+
+### 2.1 Double authentification facultative
+
+- Nouveaux comptes : pas de TOTP. Elle s'active et se désactive dans **Réglages → Sécurité** ; la désactiver
+  exige une session `aal2` (le code de l'application), comme Supabase l'impose.
+- Le serveur exige `aal2` **seulement si l'utilisateur a un facteur TOTP vérifié** (API admin de Supabase,
+  réponse gardée 10 s par instance de la fonction : un facteur activé à l'instant protège au plus 10 s plus
+  tard ; une récupération par code efface la réponse gardée).
+- **Codes de récupération** : 10 codes de 80 bits aléatoires (16 caractères), générés **par le serveur**
+  après l'activation, montrés une fois, rangés en empreintes SHA-256 (`sync.mfa_recovery_codes`). Un code,
+  saisi à l'étape du code (session `aal1`), supprime le facteur (API admin) et les autres codes ; la
+  connexion continue, et l'utilisateur peut réactiver la 2FA. 80 bits rendent inutiles sel et étirement, et
+  toute recherche exhaustive.
+- **Comptes existants** : leur TOTP est gardé (on ne retire jamais une protection en place). La page Sécurité
+  leur indique qu'ils n'ont pas de codes de récupération et que la 2FA est désormais facultative.
+- Avec la 2FA, Supabase exige `aal2` pour changer le mot de passe, **même après « mot de passe oublié »** :
+  le nouveau mot de passe est appliqué après le code de l'application (ou un code de récupération).
+
+### 2.2 Le mot de passe ne quitte plus l'appareil
+
+scrypt (N = 2^15, r = 8, p = 1, sel = e-mail + étiquette Moni) puis HKDF donnent `authSecret`, envoyé à Supabase
+à sa place, et `wrapKey`, qui scelle la clé de secours (SYNC_PROTOCOLE § 15). Les comptes existants basculent à
+leur prochaine connexion. Effets :
+
+- une fuite de la base Supabase ne donne pas les mots de passe, seulement des `authSecret` hachés par bcrypt :
+  chaque essai coûte scrypt **et** bcrypt ;
+- Supabase ne peut plus juger la force du mot de passe ni le comparer aux fuites connues : l'app impose
+  10 caractères, minuscules, majuscules et chiffres **sur l'appareil**. La vérification des mots de passe
+  divulgués (HaveIBeenPwned) n'a plus d'effet ; un contrôle local pourra être ajouté.
+
+### 2.3 Appareils
+
+Chaque appareil est inscrit dans le **journal signé** ; la page Sécurité en tire la liste (date d'ajout,
+« cet appareil », mode d'ajout). Retirer un appareil change la clé de données (nouvelle époque) : il ne lit
+plus rien de ce qui est écrit ensuite, et ses sessions de synchro tombent aussitôt. Se déconnecter fait
+quitter le compte à l'appareil (il se retire lui-même, puis oublie ses clés) ; le budget local reste.
+L'état de synchro est lié à l'utilisateur : celui d'un autre utilisateur n'est jamais réutilisé.
+
+## 3. Menaces
+
+Pour chaque menace : ce qui protège, ce qui reste possible.
+
+### 3.1 Vol d'identifiants (e-mail + mot de passe)
+
+- **Protège** : la 2FA si l'utilisateur l'a activée. Les limites de tentatives de Supabase.
+- **Reste possible sans 2FA** : l'attaquant se connecte, télécharge le bloc scellé et l'ouvre (il a le mot de
+  passe) : il ajoute un appareil et **lit le budget**. C'est le prix de l'ajout automatique, assumé pour la
+  simplicité, comme chez les gestionnaires de mots de passe.
+- **Détection** : l'appareil ajouté apparaît dans la liste (« ajouté avec ton mot de passe ou ton code de
+  secours ») ; Supabase envoie un e-mail quand le mot de passe change.
+- **Réponse** : retirer l'appareil, changer le mot de passe, créer un nouveau code de secours, activer la 2FA.
+- **Recommandation** : proposer la 2FA dès la création du compte (texte d'incitation), sans l'imposer.
+
+### 3.2 Vol de session (jeton Supabase d'un appareil)
+
+- **Protège** : jeton d'accès de 15 min, jetons de rafraîchissement à usage unique, stockés dans le trousseau.
+  Les routes de synchro exigent **en plus** une session d'appareil, obtenue en signant un défi avec la clé de
+  l'appareil (que le jeton seul ne donne pas).
+- **Reste possible** : télécharger le bloc scellé et tenter de **deviner le mot de passe hors ligne** (un
+  scrypt par essai). Un mot de passe faible tombe ; un mot de passe long résiste. Créer une demande d'appareil
+  (§ 3.7) : elle n'aboutit que si l'utilisateur l'autorise ailleurs.
+- **Changement de mot de passe** : le mot de passe actuel est redemandé (et Supabase exige un code par e-mail
+  si la session a plus de 24 h) : un jeton volé ne suffit pas à le changer.
+
+### 3.3 Appareil compromis (logiciel malveillant, appareil déverrouillé entre de mauvaises mains)
+
+- **Reste possible** : tout ce que l'appareil peut faire. Les clés sont lues en mémoire JavaScript pour signer
+  (pas de clés liées au matériel, SYNC_PROTOCOLE § 3). Le verrouillage par code protège l'accès à l'interface,
+  pas contre un logiciel qui lit la mémoire.
+- **Réponse** : depuis un autre appareil, retirer l'appareil (nouvelle clé de données), changer le mot de passe
+  et le code de secours.
+- **Limite** : ce que l'appareil a déjà lu reste lu.
+
+### 3.4 Serveur compromis (ou hébergeur malhonnête)
+
+- **Protège** : chiffrement de bout en bout. Le serveur ne voit ni budget, ni clé de données, ni mot de passe
+  (§ 2.2). Le journal signé empêche d'ajouter un appareil en douce ; les signatures et la chaîne de versions
+  détectent toute modification ou retour en arrière (SYNC_PROTOCOLE § 7, § 6).
+- **Reste possible** :
+  - attaque par dictionnaire sur le bloc scellé et sur les `authSecret` hachés ;
+  - **servir du code modifié** à la version Web (le code de la page vient du serveur web) : limite propre au Web ;
+  - retenir des nouveautés (déni de service), voir les métadonnées (tailles, heures, nombre d'appareils, IP) ;
+  - sur une demande d'appareil, substituer un appareil à lui : une chance sur un million que les codes
+    concordent (§ 3.7).
+- **Action manuelle** : la fonction se connecte avec le rôle `postgres` ; créer un rôle limité au schéma `sync`.
+
+### 3.5 Perte ou vol du téléphone
+
+- **Protège** : trousseau « cet appareil seulement » (exclu des sauvegardes iOS), verrouillage de l'app,
+  verrouillage du téléphone.
+- **Retrouver son budget** : sur un autre appareil, se connecter avec le mot de passe (ajout automatique), ou
+  le code de secours, ou une autorisation depuis un autre appareil encore en main.
+- **2FA sur le téléphone perdu** : un code de récupération 2FA.
+- **Couper l'accès** : retirer le téléphone de la liste des appareils depuis un autre appareil.
+
+### 3.6 Accès aux sauvegardes
+
+- **Sauvegardes Moni** (`.moni`) : chiffrées par leur propre mot de passe (XChaCha20-Poly1305), sans lien avec
+  le compte.
+- **Sauvegardes du système** : Android autorise la sauvegarde Google (`allowBackup`) ; la base locale (budget
+  en clair et partie publique de l'état de synchro) peut s'y trouver, chiffrée par Google. Les clés du trousseau
+  ne sont pas sauvegardées (`expo-secure-store` avec `configureAndroidBackup: true`) : un téléphone restauré doit
+  rejoindre la synchro à nouveau (mot de passe, autre appareil ou code de secours).
+- **Web** : pas de trousseau. Session, clés de l'appareil et budget sont dans le stockage du navigateur, en
+  clair pour qui lit le profil. Limite documentée de la version Web.
+
+### 3.7 Attaques sur la synchro
+
+- **Version modifiée, rejouée ou ancienne** : refusée (signature de l'auteur, chaîne des versions, tête jamais
+  en arrière).
+- **Déclaration falsifiée dans le journal** : refusée (signatures, rejeu complet du journal).
+- **Appareil retiré** : refusé à la connexion et à chaque requête ; n'a pas la nouvelle clé.
+- **Demande d'appareil détournée** : code à 6 chiffres calculé sur la fiche du nouvel appareil, le compte,
+  l'appareil qui approuve et deux nonces, avec engagement puis révélation (SYNC_PROTOCOLE § 16). Tests : fiche
+  substituée → codes différents ; nonce modifié après coup → sans effet.
+- **Perte d'une modification** : deux appareils modifient en même temps → fusion à trois voies ; une
+  modification faite pendant l'aller-retour réseau est refusionnée avant d'écrire (test de `syncService`).
+- **Reste possible** : un utilisateur qui autorise une demande sans comparer les codes.
+
+### 3.8 Récupération frauduleuse
+
+- **Code de secours volé** : il suffit, avec la session de l'utilisateur, pour ajouter un appareil. Le délai et
+  l'alerte prévus (SYNC_PROTOCOLE § 9.3) **ne sont pas faits** : l'appareil ajouté est visible dans la liste,
+  rien de plus. Remède : créer un nouveau code de secours (l'ancien n'ouvre plus rien).
+- **Codes de récupération 2FA volés** : ils retirent la 2FA, mais il faut encore le mot de passe.
+- **« Mot de passe oublié » détourné** (accès à la boîte e-mail) : l'attaquant fixe un nouveau mot de passe ;
+  le bloc scellé ne s'ouvre plus avec, donc **il ne lit pas le budget** sans un appareil lié ou le code de
+  secours. Avec la 2FA, il lui faut en plus le code de l'application.
+
+### 3.9 Manipulation de clés
+
+- **Clé de données choisie par le serveur** : impossible, les enveloppes sont signées par un appareil membre et
+  la clé doit correspondre à l'engagement inscrit dans le journal.
+- **Clé de secours remplacée** : seul un appareil membre peut signer `CHANGE_RECOVERY` ; le bloc scellé est
+  remplacé dans le même envoi.
+- **Bloc scellé remplacé par le serveur** : il ne s'ouvre pas avec le mot de passe, ou donne une clé dont les
+  clés publiques ne sont pas celles du journal : refusé, l'appareil propose une autre voie.
+- **Engagement et rotation** : chaque nouvelle époque est annoncée dans le journal avec l'engagement de sa clé ;
+  un appareil retiré n'en reçoit jamais l'enveloppe (testé).
+
+## 4. Limites connues
+
+1. Relecture cryptographique du format 1 **obligatoire** avant toute donnée réelle (SYNC_PROTOCOLE § 14,
+   questions 13 à 15 ajoutées).
+2. Paramètres scrypt choisis pour Hermes sans JIT, sous le minimum de l'OWASP : **à mesurer sur un téléphone
+   d'entrée de gamme réel** (Node sans JIT : 7,4 s, borne haute ; Node avec JIT : 0,12 s).
+3. Ajout automatique = le mot de passe donne accès au budget (§ 3.1). La 2FA reste facultative.
+4. Pas de délai ni d'alerte lors d'une récupération par code de secours ou par mot de passe ; pas de
+   notification aux autres appareils (hors liste des appareils).
+5. Les demandes d'appareil s'affichent quand l'appareil approbateur a Moni ouvert (relevé toutes les
+   quelques secondes) : pas de notification push.
+6. Supabase ne voit plus le mot de passe : pas de contrôle des mots de passe divulgués.
+7. Clés lues en mémoire JavaScript ; JavaScript ne garantit pas l'effacement de la mémoire.
+8. Web : pas de trousseau (§ 3.6), et code servi par le serveur.
+9. Limites de débit : celles de Supabase seulement (connexion, e-mails) ; aucune sur les routes de la fonction.
+10. Changer d'adresse e-mail n'est pas proposé (le sel des clés en dépend).
+11. Le cache « a un facteur TOTP » (10 s) laisse une courte fenêtre après l'activation de la 2FA.
+
+## 5. Tests
+
+- `src/features/sync/domain/crypto/__tests__/` : `passwordKeys`, `recoverySeal`, `deviceRequest` (vecteurs,
+  falsifications, coût réel).
+- `server/sync-dev/__tests__/security.test.ts` : scellement, changement de mot de passe, mot de passe oublié,
+  migration, révocation (l'appareil retiré ne déchiffre plus), départ, demandes d'appareil et attaques.
+- `server/sync-core/__tests__/accountSecurity.test.ts` : 2FA facultative, codes de récupération.
+- `src/features/account/__tests__/` : connexion, migration, écrans de compte et de sécurité, `syncNow`.
+- `npm run supabase:e2e` : tout le parcours contre la stack Supabase locale.
