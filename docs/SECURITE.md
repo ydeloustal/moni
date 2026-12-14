@@ -77,16 +77,24 @@ L'appareil retient l'utilisateur Moni à qui appartient son budget (avec l'état
 locale) ; ce lien survit à la déconnexion et disparaît avec « Effacer toutes mes données ». À la connexion :
 
 - budget vide, ou déjà celui de cet utilisateur → lien automatique ;
-- budget créé sans compte et aucun compte de synchro sur le serveur (passage du mode sans compte au mode avec
-  compte) → il devient la version 1, avec un message qui le dit ;
-- budget d'un **autre utilisateur**, ou budget créé sans compte alors que le compte a déjà un budget → **rien
-  n'est envoyé** avant le choix : « Fusionner avec mon compte », « Remplacer par le budget de mon compte » (une
-  copie de sécurité du budget remplacé est gardée parmi les instantanés de l'appareil, et le premier envoi prend
-  le budget du compte tel quel) ou « Annuler » (déconnexion). Les autres voies d'ajout (code de secours,
-  demande, QR) refusent tant que ce choix n'est pas fait.
+- budget d'un **autre utilisateur**, ou budget sans propriétaire connu (créé sans compte, ou sur un appareil
+  d'avant cet enregistrement) → **rien n'est envoyé** avant le choix, même si l'utilisateur n'a pas encore de
+  compte de synchro :
+  - compte déjà synchronisé : « Fusionner avec mon compte », « Remplacer par le budget de mon compte »,
+    « Annuler » (déconnexion) ;
+  - pas encore de compte de synchro : « Utiliser ce budget pour mon compte » (un seul appui, il devient la
+    version 1), « Commencer avec un budget vide », « Annuler ».
 
-Limite : la copie de sécurité est un instantané local (les 3 plus récents sont gardés) ; l'écran conseille aussi
-une sauvegarde `.moni`.
+Les autres voies d'ajout (code de secours, demande, QR) refusent tant que ce choix n'est pas fait.
+
+« Remplacer » et « Commencer avec un budget vide » gardent d'abord une **copie dédiée** du budget remplacé,
+dans la base locale mais hors de l'anneau des instantanés (jamais élaguée par les instantanés, les chargements
+ni les points de contrôle ; effacée avec « Effacer toutes mes données »). **Réglages → Mes données** propose
+« Restaurer le budget d'avant le remplacement » (après confirmation, il remplace le budget de l'appareil et,
+connecté, se synchronise comme une modification ordinaire) et « Supprimer la copie ». Le budget local est
+remplacé par un budget vide ; la première synchro prend le budget du compte et y fusionne, avec ce budget vide
+pour base commune, ce qui a été saisi entre-temps (rien n'est perdu). Limite : si l'app redémarre avant cette
+première synchro, la fusion se fait sans base commune (fusion ordinaire, rien n'est perdu non plus).
 
 ## 3. Menaces
 
@@ -171,10 +179,14 @@ Pour chaque menace : ce qui protège, ce qui reste possible.
   modification faite pendant l'aller-retour réseau est refusionnée avant d'écrire (test de `syncService`).
 - **Demande approuvée puis expirée, ou abandonnée** : le nouvel appareil vérifie dans le journal signé s'il a
   été ajouté (et par l'appareil du code) et garde alors ses clés ; l'abandon est transmis au serveur, qui
-  close la demande pour tous. Les réponses aux demandes sont des écritures conditionnelles (une seule gagne).
-- **Serveur qui ne répond pas** : chaque requête de synchro est abandonnée après 25 s (erreur passagère,
-  nouvel essai plus tard) ; les actions du compte (retrait d'un appareil, code de secours, changement de mot de
-  passe) n'attendent pas la synchro qui suit.
+  close la demande pour tous. L'appareil qui approuve réserve la demande (`approving`) avant d'écrire au
+  journal : un abandon simultané est refusé, sans appareil fantôme (SYNC_PROTOCOLE § 16). Les réponses aux
+  demandes sont des écritures conditionnelles (une seule gagne).
+- **Serveur qui ne répond pas** : chaque requête est abandonnée après 25 s, réponse comprise : la synchro et
+  Supabase Auth (connexion, rafraîchissement du jeton, par le `fetch` donné au client). Un rafraîchissement
+  échoué faute de réseau est une erreur passagère (nouvel essai plus tard), pas une déconnexion. Les actions du
+  compte (retrait d'un appareil, code de secours, changement de mot de passe) n'attendent pas la synchro qui
+  suit.
 - **Reste possible** : un utilisateur qui autorise une demande sans comparer les codes.
 
 ### 3.8 Récupération frauduleuse
@@ -225,7 +237,9 @@ Pour chaque menace : ce qui protège, ce qui reste possible.
   attente, demandes d'appareil (expirée après approbation, abandon, réponses simultanées) et attaques.
 - `server/sync-core/__tests__/accountSecurity.test.ts` : 2FA facultative, codes de récupération.
 - `src/features/account/__tests__/` : connexion (seules des valeurs `Mn1-…` partent, même refusées),
-  propriétaire du budget local (choix fusionner / remplacer / annuler), actions du compte avec une synchro
-  bloquée, écrans de compte et de sécurité, `syncNow`.
+  propriétaire du budget local (choix fusionner / remplacer / annuler), « Remplacer » avec le vrai stockage
+  (copie dédiée intacte et restaurable, saisies gardées), rafraîchissement de jeton sans réponse avec le vrai
+  client Supabase, actions du compte avec une synchro bloquée, écrans de compte et de sécurité, `syncNow`.
+- `src/features/settings/__tests__/SafetyCopyRow.test.tsx` : restauration et suppression de la copie dédiée.
 - `src/services/backend/__tests__/` : délai maximal des requêtes, `passwordIsCorrect` limité à `authSecret`.
 - `npm run supabase:e2e` : tout le parcours contre la stack Supabase locale.

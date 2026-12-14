@@ -127,6 +127,21 @@ livrerait le mot de passe, donc le bloc scellé, à un serveur hostile (audit QA
 - Délai de 25 s par requête de synchro ; déconnexion du dernier appareil Google avec avertissement ;
   mot de passe redemandé avant de supprimer un compte e-mail.
 
+### Corrections du contre-audit n°2 (15/12/2026)
+
+1. **Migration** `20261215120000_device_request_approving.sql` (additive : la contrainte `check` du statut des
+   demandes d'appareil accepte aussi `approving`). À appliquer **avant** de déployer la fonction
+   (`npx supabase db push`, puis `npx supabase functions deploy sync`). Retour arrière (dans le fichier) :
+   ```sql
+   update sync.device_requests set status = 'pending' where status = 'approving';
+   alter table sync.device_requests drop constraint device_requests_status_check;
+   alter table sync.device_requests add constraint device_requests_status_check
+     check (status in ('pending', 'approved', 'declined'));
+   ```
+2. **App** : copie dédiée du budget remplacé (nouvelle table locale `safety_copy` en SQLite, version 3 du
+   schéma ; table `safetyCopy` en IndexedDB, version 3), restaurable dans Réglages → Mes données ; question
+   posée pour tout budget sans propriétaire connu ; délai de 25 s aussi pour Supabase Auth.
+
 ## Limites connues
 
 - **Relecture cryptographique** du format 1 obligatoire avant toute donnée réelle (SYNC_PROTOCOLE.md § 14).

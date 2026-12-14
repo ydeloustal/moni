@@ -615,10 +615,17 @@ disponible en option avancée.
    (signataire de la déclaration), l'enveloppe s'ouvre et correspond à l'engagement de l'époque. Si la demande
    a expiré entre-temps (404), N fait la même vérification dans le journal : ajouté, il garde ses clés (pas
    d'appareil fantôme) ; sinon il les oublie.
-7. N peut abandonner (`cancel`, utilisateur connecté) : la demande est close pour tous les appareils. Si elle
-   était déjà approuvée, N termine son ajout au lieu d'oublier ses clés. Chaque réponse (`answer`, `reveal`,
-   `decline`, `cancel`, approbation) est une écriture conditionnelle : de deux réponses simultanées, une seule
-   est retenue, l'autre reçoit 409.
+7. N peut abandonner (`cancel`, utilisateur connecté) : la demande est close pour tous les appareils, mais
+   seulement tant qu'elle est `pending`.
+8. Approbation sans course possible avec l'abandon : à l'étape 5, le serveur **réserve** d'abord la demande
+   (`pending` → `approving`, écriture conditionnelle), puis ajoute la déclaration au journal, puis passe la
+   demande à `approved`. Si l'ajout échoue (journal modifié entre-temps, erreur), la demande revient à
+   `pending`. Un `cancel` reçu pendant `approving` ou après `approved` est refusé (409) : N vérifie alors le
+   journal et termine son ajout (ou attend qu'il soit fini) au lieu d'oublier ses clés. Chaque réponse
+   (`answer`, `reveal`, `decline`, `cancel`, réservation, approbation) est une écriture conditionnelle sur
+   l'état attendu de la demande : de deux réponses simultanées, une seule est retenue, l'autre reçoit 409 (ou
+   404 pour une approbation d'une demande close). Limite : un abandon envoyé hors ligne reste local ; une
+   approbation faite ensuite laisse l'appareil dans la liste, d'où il peut être retiré.
 
 **Pourquoi l'engagement** : sans lui, un serveur malhonnête qui choisirait ses valeurs après avoir vu celles de
 l'autre côté pourrait essayer un million de fiches jusqu'à obtenir le même code. Avec l'engagement, chaque
