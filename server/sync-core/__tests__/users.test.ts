@@ -4,10 +4,7 @@
  * @jest-environment node
  */
 import { utf8 } from '@/features/sync/domain/crypto/bytes';
-import {
-  createSyncClient,
-  DRAFT_PROTOCOL_ACK,
-} from '@/features/sync/services/syncClient';
+import { createSyncClient, DRAFT_PROTOCOL_ACK } from '@/features/sync/services/syncClient';
 import { memorySyncStore } from '@/features/sync/services/syncStore';
 import type { SyncTransport } from '@/features/sync/services/transport';
 import { fictitiousBudget, fictitiousTx, FICTITIOUS_MARKER } from '../../sync-dev/fictitiousBudget';
@@ -57,9 +54,11 @@ function setup() {
 describe('sync server with users', () => {
   it('refuses every request without a signed-in user', async () => {
     const { client } = setup();
-    await expect(client(1, undefined).createAccount(fictitiousBudget(TODAY))).rejects.toMatchObject({
-      status: 401,
-    });
+    await expect(client(1, undefined).createAccount(fictitiousBudget(TODAY))).rejects.toMatchObject(
+      {
+        status: 401,
+      },
+    );
   });
 
   it('gives each user one account, invisible to the others', async () => {
@@ -106,9 +105,9 @@ describe('sync server with users', () => {
     const { recoveryCode } = await phone.createAccount(fictitiousBudget(TODAY));
     const other = await client(44, 'carol').createAccount(fictitiousBudget(TODAY));
 
-    await expect(client(55, 'alice').restoreWithRecoveryCode(other.recoveryCode)).rejects.toMatchObject(
-      { code: 'wrong-recovery-code' },
-    );
+    await expect(
+      client(55, 'alice').restoreWithRecoveryCode(other.recoveryCode),
+    ).rejects.toMatchObject({ code: 'wrong-recovery-code' });
     await expect(client(56, 'alice').restoreWithRecoveryCode('pas un code')).rejects.toMatchObject({
       code: 'wrong-recovery-code',
     });

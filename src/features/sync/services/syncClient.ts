@@ -447,7 +447,14 @@ export function createSyncClient(options: SyncClientOptions) {
           });
         }
         if (!dataKeys[next.epoch]) throw new SyncClientError('missing-key', `epoch ${next.epoch}`);
-        await store.saveDevice({ accountId, record, secrets, log: nextLog, dataKeys, synced: null });
+        await store.saveDevice({
+          accountId,
+          record,
+          secrets,
+          log: nextLog,
+          dataKeys,
+          synced: null,
+        });
         return { accountId: current.accountId };
       }
       throw new SyncClientError('busy');

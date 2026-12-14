@@ -3,12 +3,7 @@
  * `store` stays inspectable so that tests can check that nothing readable ever reaches the server.
  */
 import type { DeviceLogState } from '@/features/sync/domain/crypto/deviceLog';
-import type {
-  StoredChallenge,
-  StoredHead,
-  StoredSession,
-  SyncRepository,
-} from './repository';
+import type { StoredChallenge, StoredHead, StoredSession, SyncRepository } from './repository';
 
 export interface MemoryAccount {
   id: string;
