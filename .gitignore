@@ -56,3 +56,8 @@ coverage/
 
 # Web OCR engine, copied from node_modules by scripts/copy-ocr-assets.mjs
 /public/ocr/
+
+# Supabase local CLI state and function secrets
+supabase/.temp/
+supabase/.branches/
+supabase/functions/.env

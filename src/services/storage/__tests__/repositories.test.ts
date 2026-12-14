@@ -177,10 +177,25 @@ describe.each(backends)('%s repository', (_name, factory) => {
     await repository.open();
     await saveBudget(repository, null, sample());
     await saveSnapshot(repository, sample());
+    await repository.writeSyncState('{"linked":true}');
     await repository.clearAll();
     const r = reopen();
     expect((await loadBudget(r, TODAY)).kind).toBe('new');
     expect(await r.readSnapshots()).toEqual([]);
+    expect(await r.readSyncState()).toBeNull();
+  });
+
+  it('keeps, replaces and forgets the account sync state', async () => {
+    const { repository, reopen } = factory();
+    await repository.open();
+    expect(await repository.readSyncState()).toBeNull();
+    await repository.writeSyncState('{"v":1}');
+    await repository.writeSyncState('{"v":2}');
+    const r = reopen();
+    await r.open();
+    expect(await r.readSyncState()).toBe('{"v":2}');
+    await r.writeSyncState(null);
+    expect(await r.readSyncState()).toBeNull();
   });
 
   it('rolls back a failed write entirely', async () => {

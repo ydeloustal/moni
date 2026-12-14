@@ -16,6 +16,8 @@ module.exports = defineConfig([
       'ios/*',
       'public/sw.js',
       'public/ocr/*',
+      // Deno code (Supabase Edge Functions), checked by Deno; _shared is generated.
+      'supabase/functions/*',
     ],
   },
   {
@@ -55,6 +57,48 @@ module.exports = defineConfig([
     // Local development prototype of the sync server: Node only, never bundled with the app.
     files: ['server/**/*.{ts,mjs}'],
     rules: { 'no-console': 'off' },
+  },
+  {
+    // Development check against the local Supabase stack: Node only, never bundled with the app.
+    files: ['server/supabase-e2e/**/*.ts'],
+    rules: { 'no-restricted-globals': 'off' },
+  },
+  {
+    // The app's ONLY network door, used by builds with Moni accounts (EXPO_PUBLIC_MONI_ACCOUNTS=1).
+    files: ['src/services/backend/**/*.ts'],
+    rules: {
+      'no-restricted-globals': [
+        'error',
+        { name: 'XMLHttpRequest', message: 'Use fetch, in src/services/backend only.' },
+        { name: 'WebSocket', message: 'No realtime connection.' },
+        { name: 'EventSource', message: 'No realtime connection.' },
+      ],
+    },
+  },
+  {
+    // Everywhere else in the app, the network libraries stay out.
+    files: ['src/**/*.{ts,tsx}', 'app/**/*.{ts,tsx}'],
+    ignores: ['src/services/backend/**'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            { name: 'axios', message: 'Network access is forbidden.' },
+            { name: 'expo-updates', message: 'OTA updates are disabled.' },
+            { name: 'expo-web-browser', message: 'No external browsing from the app.' },
+            {
+              name: '@supabase/supabase-js',
+              message: 'Only src/services/backend talks to Supabase.',
+            },
+            {
+              name: '@react-native-google-signin/google-signin',
+              message: 'Only src/services/backend talks to Google.',
+            },
+          ],
+        },
+      ],
+    },
   },
   {
     files: ['scripts/**/*.{js,mjs}', 'public/**/*.js', '*.config.js'],

@@ -91,6 +91,16 @@ export const SQLITE_MIGRATIONS: readonly SqlMigration[] = [
       )`,
     ],
   },
+  {
+    version: 2,
+    description: 'Account sync state',
+    statements: [
+      `CREATE TABLE sync_state (
+        id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+        data TEXT NOT NULL
+      )`,
+    ],
+  },
 ];
 
 export const LATEST_SQLITE_VERSION = SQLITE_MIGRATIONS.reduce((v, m) => Math.max(v, m.version), 0);

@@ -8,6 +8,8 @@
     "@noble/curves": "2.4.0",
     "@noble/hashes": "^2.4.0",
     "@react-native-async-storage/async-storage": "2.2.0",
+    "@react-native-google-signin/google-signin": "^17.0.0",
+    "@supabase/supabase-js": "^2.120.0",
     "@tesseract.js-data/fra": "1.0.0",
     "dexie": "^4.4.7",
     "expo": "~58.1.1",
@@ -69,12 +71,14 @@
     "format:check": "prettier --check .",
     "test": "jest",
     "test:ci": "jest --ci --coverage --maxWorkers=2",
-    "check": "npm run typecheck && npm run lint && npm run test:ci && npm run rates:check",
+    "check": "npm run typecheck && npm run lint && npm run test:ci && npm run rates:check && node scripts/sync-edge-shared.mjs --check",
     "build:web": "node scripts/copy-ocr-assets.mjs && expo export --platform web && node scripts/build-pwa.mjs dist",
     "serve:web": "node scripts/serve-dist.mjs dist 8090",
     "rates:check": "node scripts/check-rates.mjs",
     "sync:server": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./server/register-ts.mjs server/sync-dev/main.ts",
-    "sync:demo": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./server/register-ts.mjs server/sync-dev/demo.ts"
+    "sync:demo": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./server/register-ts.mjs server/sync-dev/demo.ts",
+    "supabase:shared": "node scripts/sync-edge-shared.mjs",
+    "supabase:e2e": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./server/register-ts.mjs server/supabase-e2e/e2e.ts"
   },
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0"

@@ -19,6 +19,12 @@ export interface BudgetRepository {
   readSnapshots(): Promise<string[]>;
   /** Stores a known-good copy and keeps only the `keep` newest ones. */
   writeSnapshot(json: string, keep: number): Promise<void>;
+  /**
+   * Public part of the account sync state (device log, last agreed version), as JSON; null when this device
+   * is not linked. The device's secret keys are never here: they live in the system keychain.
+   */
+  readSyncState(): Promise<string | null>;
+  writeSyncState(json: string | null): Promise<void>;
   /** Erases every user data, snapshots included ("Erase all my data"). */
   clearAll(): Promise<void>;
   /** Asks the platform to keep the data (web: persistent storage). Best effort. */

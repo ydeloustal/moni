@@ -45,6 +45,7 @@ jobs:
       - run: npm run format:check
       - run: npm run test:ci
       - run: npm run rates:check
+      - run: node scripts/sync-edge-shared.mjs --check
       # Blocking: project health (config, native modules, duplicates…), without the SDK patch check.
       # Expo publishes patches every week: that drift alone must not turn every PR and the weekly run red.
       - name: expo-doctor
