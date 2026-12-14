@@ -1,6 +1,7 @@
 /**
  * Three-way merge of two states that diverged from a common base (the last state both devices agreed on).
- * Foundation of the future device sync (see docs/SYNC_CONCEPTION.md, § 4.4); not wired to any screen yet.
+ * Used by the device sync (sync client) to combine the server's version with the local changes (see
+ * docs/SYNC_CONCEPTION.md, § 4.4, and docs/SYNC_CONFLITS.md).
  *
  * PURE: no clock, no randomness, no storage, inputs never mutated. Unchanged values keep their object
  * reference, so that `diffStates(local, merged)` only writes what the merge really changed.
@@ -12,6 +13,8 @@
  *    the edited version is kept (`edit-delete`): nothing disappears silently;
  *  - the account balance (balance, date, marks, paid) and each savings balance (balance, date, movements)
  *    are merged as blocks, because typing a new balance rewrites the rest of the block;
+ *  - an element brought back against a category deleted on the other side follows that category's
+ *    replacement when it is clear, otherwise loses its category (`reference`);
  *  - without a base (first link of two devices), both states are united and every divergence is a conflict.
  */
 import { parseRuleKey } from '@/features/budget/domain/keys';
@@ -462,17 +465,60 @@ function mergeSettings(
 
 /* ---------- references ---------- */
 
-/** A merge can bring back an element pointing to a category deleted on the other side. */
+/**
+ * Where the side that deleted a category moved its elements (the replacement chosen in `deleteCategory`),
+ * when that is unambiguous: every base expense of that category, still present on the deleting side, now
+ * points to one same category that the merge kept.
+ */
+function categoryReplacements(
+  base: BudgetState | null,
+  local: BudgetState,
+  remote: BudgetState,
+  categoryIds: ReadonlySet<string>,
+): Map<string, string> {
+  const out = new Map<string, string>();
+  if (base === null) return out;
+  for (const category of base.categories) {
+    if (categoryIds.has(category.id)) continue;
+    const targets = new Set<string | null>();
+    for (const side of [local, remote]) {
+      if (side.categories.some(c => c.id === category.id)) continue; // not deleted on this side
+      const collect = (before: readonly (Rule | Tx)[], after: readonly (Rule | Tx)[]) => {
+        const now = new Map(after.map(item => [item.id, item]));
+        for (const item of before) {
+          const moved = now.get(item.id);
+          if (item.kind === 'exp' && item.categoryId === category.id && moved) {
+            targets.add(moved.categoryId);
+          }
+        }
+      };
+      collect(base.rules, side.rules);
+      collect(base.txs, side.txs);
+    }
+    const [target] = [...targets];
+    if (targets.size === 1 && target != null && categoryIds.has(target)) {
+      out.set(category.id, target);
+    }
+  }
+  return out;
+}
+
+/**
+ * A merge can bring back an element pointing to a category deleted on the other side (e.g. an operation
+ * added offline): it follows the deleted category's replacement when known, otherwise loses its category.
+ */
 function dropMissingCategory<T extends Rule | Tx>(
   area: ConflictArea,
   list: T[],
   categoryIds: ReadonlySet<string>,
+  replacements: ReadonlyMap<string, string>,
   ctx: Context,
 ): T[] {
   return list.map(item => {
     if (item.categoryId === null || categoryIds.has(item.categoryId)) return item;
     ctx.conflicts.push({ kind: 'reference', area, id: item.id });
-    return { ...item, categoryId: null };
+    const replacement = item.kind === 'exp' ? (replacements.get(item.categoryId) ?? null) : null;
+    return { ...item, categoryId: replacement };
   });
 }
 
@@ -525,6 +571,7 @@ export function mergeStates(
     plainItem('categories'),
   );
   const categoryIds = new Set(categories.map(c => c.id));
+  const replacements = categoryReplacements(base, local, remote, categoryIds);
   const rules = dropMissingCategory(
     'rules',
     mergeCollection<Rule>(
@@ -540,6 +587,7 @@ export function mergeStates(
       ]),
     ),
     categoryIds,
+    replacements,
     ctx,
   );
   const txs = dropMissingCategory(
@@ -553,6 +601,7 @@ export function mergeStates(
       plainItem('txs', [['kind', 'categoryId']]),
     ),
     categoryIds,
+    replacements,
     ctx,
   );
   const savings = mergeCollection<SavingsAccount>(
