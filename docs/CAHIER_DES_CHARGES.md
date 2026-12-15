@@ -90,7 +90,7 @@ Elle prend la suite d'une **ancienne version PHP** (hors de ce dépôt), utilis�
 
 - **Code à 6 chiffres obligatoire**, choisi au premier lancement (suites et chiffres répétés refusés), et **biométrie** (empreinte, visage) si l'appareil le permet.
 - Le code n'est jamais stocké : seule une empreinte salée (PBKDF2), dans le Keychain ou le Keystore (dans le stockage du site sur le web).
-- Attentes croissantes après 5 échecs (30 s, puis doublées, jusqu'à 15 min). Nouveau verrouillage après une minute en arrière-plan.
+- Attentes croissantes après 5 échecs (30 s, puis doublées, jusqu'à 15 min). Nouveau verrouillage après le délai choisi (immédiat, 1, 5, 15 min ou 1 h) : 5 min par défaut pour un code créé depuis ce réglage, une minute conservée pour un code plus ancien tant que l'utilisateur n'a rien choisi.
 - Code oublié : effacer les données de l'appareil puis restaurer une sauvegarde.
 
 ### 4.12 Transfert entre appareils

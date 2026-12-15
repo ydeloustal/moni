@@ -92,6 +92,14 @@ export const readDeviceRecord = (reader: ByteReader): DeviceRecord =>
     maxFormat: reader.u8(),
   });
 
+/** A device record on its own (147 bytes), as a device request carries it. */
+export function decodeDeviceRecord(bytes: Uint8Array): DeviceRecord {
+  const reader = new ByteReader(bytes);
+  const record = readDeviceRecord(reader);
+  reader.end();
+  return record;
+}
+
 /** Random secret of a pairing offer: it only travels from one screen to the other (QR code). */
 export const PAIRING_SECRET_LENGTH = 32;
 

@@ -3,6 +3,8 @@
  * Post-processing of the static web export (dist/):
  *  1. generates dist/sw.js: a service worker that pre-caches every file of this version, so the app works
  *     offline once loaded. Cache name = hash of the files: a new deployment replaces the old cache.
+ *     A new version installs and then waits: the app offers « Nouvelle version disponible — Recharger » and,
+ *     on request, sends SKIP_WAITING; the page reloads once the new worker is in control.
  *     The web OCR engine (/ocr/, ~5 MB actually downloaded) is NOT pre-cached: it is cached on first use,
  *     so visitors who never scan do not download it, and scanning then works offline too.
  *  2. injects a strict Content-Security-Policy in dist/index.html. Without Moni accounts, `connect-src 'none'`
@@ -49,7 +51,13 @@ const OCR_CACHE = 'moni-ocr-${ocrVersion}';
 const PRECACHE = ${JSON.stringify(precache)};
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(PRECACHE)).then(() => self.skipWaiting()));
+  // No skipWaiting here: an open page keeps its version until the user chooses to reload.
+  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(PRECACHE)));
+});
+
+self.addEventListener('message', event => {
+  if (event.origin && event.origin !== self.location.origin) return;
+  if (event.data && event.data.type === 'SKIP_WAITING') self.skipWaiting();
 });
 
 self.addEventListener('activate', event => {

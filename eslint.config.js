@@ -16,6 +16,8 @@ module.exports = defineConfig([
       'ios/*',
       'public/sw.js',
       'public/ocr/*',
+      // Other checkouts of this repository (parallel work sessions): never linted from here.
+      '.claude/**',
       // Deno code (Supabase Edge Functions), checked by Deno; _shared is generated.
       'supabase/functions/*',
     ],

@@ -1,7 +1,9 @@
 /**
- * Device side of the sync: Moni account creation, pairing of a second device by QR code, and sync of the
- * budget (download, three-way merge, upload). Talks to the server through a SyncTransport only and checks
- * every answer cryptographically (docs/SYNC_PROTOCOLE.md, docs/SYNC_PROTOTYPE.md).
+ * Device side of the sync: Moni account creation, new devices (recovery key sealed by the password, request
+ * approved from another device with a 6-digit code, QR pairing, recovery code), sync of the budget
+ * (download, three-way merge, upload), and key management (device revocation, data key rotation, new
+ * recovery code). Talks to the server through a SyncTransport only and checks every answer
+ * cryptographically (docs/SYNC_PROTOCOLE.md, docs/SYNC_PROTOTYPE.md).
  *
  * PROTOTYPE: format 1 is a draft until its cryptographic review. Not wired to the app; fictitious data only.
  */
@@ -14,7 +16,9 @@ import { authMessage, signAuth } from '../domain/crypto/auth';
 import { equalBytes, utf8 } from '../domain/crypto/bytes';
 import {
   createDevice,
+  decodeDeviceRecord,
   decodePairingOffer,
+  encodeDeviceRecord,
   encodePairingOffer,
   PAIRING_SECRET_LENGTH,
   type DeviceRecord,
@@ -29,7 +33,13 @@ import {
   replayDeviceLog,
   signStatement,
   type DeviceLogState,
+  type StatementBody,
 } from '../domain/crypto/deviceLog';
+import {
+  deviceRequestCode,
+  deviceRequestCommitment,
+  REQUEST_NONCE_LENGTH,
+} from '../domain/crypto/deviceRequest';
 import { ContentType, openVersion, parseVersion, sealVersion } from '../domain/crypto/envelope';
 import {
   ID_LENGTH,
@@ -51,10 +61,12 @@ import {
   decodeRecoveryCode,
   deriveRecoveryKeys,
   encodeRecoveryCode,
+  type RecoveryKeys,
 } from '../domain/crypto/recoveryCode';
+import { openRecoveryKey, sealRecoveryKey } from '../domain/crypto/recoverySeal';
 import { mergeStates, same, type MergeConflict } from '../domain/merge';
-import { createApiClient, SyncApiError } from './apiClient';
-import type { LinkedDevice, SyncStore } from './syncStore';
+import { createApiClient, SyncApiError, type DeviceRequestInfo } from './apiClient';
+import type { LinkedDevice, PendingPairing, SyncStore } from './syncStore';
 import type { SyncTransport } from './transport';
 
 /** Required by createSyncClient: the caller states that only fictitious data goes through the draft protocol. */
@@ -87,6 +99,7 @@ export type SyncClientErrorCode =
   | 'no-account'
   | 'wrong-recovery-code'
   | 'invalid-data'
+  | 'not-ready'
   | 'busy';
 
 export class SyncClientError extends Error {
@@ -110,6 +123,36 @@ export interface SyncResult {
   version: number;
 }
 
+/** What the device list shows (from the signed log, never from the server's word). */
+export interface DeviceInfo {
+  deviceId: string;
+  active: boolean;
+  /** How it joined: first device, approved by another device, or with the recovery key. */
+  addedBy: 'genesis' | 'device' | 'recovery';
+  /** Milliseconds, from the device clock of the signer: informative only. */
+  addedAt: number;
+  revokedAt?: number;
+  thisDevice: boolean;
+}
+
+/** Where a seal stands for a given password key: usable, absent, or made for another password or code. */
+export type RecoverySealState = 'ok' | 'missing' | 'stale' | 'no-account';
+
+/** New device waiting for a request: compare `code` on both screens. */
+export type DeviceRequestProgress =
+  | { state: 'waiting' }
+  | { state: 'confirm'; code: string }
+  | { state: 'paired' }
+  | { state: 'declined' };
+
+/** A request seen by a device already in the account; `code` once the new device revealed its nonce. */
+export interface IncomingDeviceRequest {
+  id: string;
+  deviceId: string;
+  code: string | null;
+  createdAt: number;
+}
+
 const MAX_ATTEMPTS = 3;
 const SESSION_MARGIN_MS = 30_000;
 
@@ -126,6 +169,14 @@ export function createSyncClient(options: SyncClientOptions) {
   const { store, random } = options;
   const api = createApiClient(options.transport);
   let session: { token: string; deviceId: string; expiresAt: number } | null = null;
+  /**
+   * Requests this device answered: the record it saw and its own nonce. Kept here, never taken back from the
+   * server, which could otherwise change them after seeing the other side's nonce.
+   */
+  const answered = new Map<
+    string,
+    { record: DeviceRecord; commitment: Uint8Array; nonce: Uint8Array; requesterNonce?: Uint8Array }
+  >();
 
   const seconds = () => Math.floor(options.now() / 1000);
   const newDevice = () =>
@@ -283,7 +334,7 @@ export function createSyncClient(options: SyncClientOptions) {
     state: DeviceLogState,
     head: { number: number; hash: Uint8Array },
     today: Day,
-  ): Promise<BudgetState> {
+  ): Promise<{ budget: BudgetState; epoch: number }> {
     const bytes = decodeBinary(await api.version(token, head.number), 'version');
     const parsed = parseVersion(bytes);
     if (parsed.header.versionNumber !== head.number || !equalBytes(parsed.hash, head.hash)) {
@@ -313,13 +364,349 @@ export function createSyncClient(options: SyncClientOptions) {
     if (budget.schemaVersion !== parsed.header.schemaVersion) {
       throw new SyncClientError('invalid-data', 'schema version');
     }
-    return budget;
+    return { budget, epoch: parsed.header.epoch };
+  }
+
+  /** Signs the next statement of `log` with this device's key. */
+  function signNext(
+    log: Uint8Array[],
+    device: Pick<LinkedDevice, 'record' | 'secrets'>,
+    body: StatementBody,
+  ): Uint8Array {
+    return signStatement(
+      {
+        ...nextPosition(replayDeviceLog(log)),
+        createdAt: seconds(),
+        signer: { kind: 'device', deviceId: device.record.deviceId },
+        body,
+      },
+      device.secrets.signSecret,
+      random(32),
+    );
+  }
+
+  /**
+   * Opens a new epoch (SYNC_PROTOCOLE § 9.5), after the statements `before` (revocation, recovery change):
+   * a new data key, wrapped for every device still active and for the recovery key in force, all sent in
+   * one append that the server accepts only if the log did not move. The new version follows at the next
+   * sync, which uploads whenever the head is in an older epoch.
+   */
+  async function rotate(
+    token: string,
+    device: LinkedDevice,
+    state: DeviceLogState,
+    before: StatementBody[],
+    recoverySeal?: Uint8Array | null,
+  ): Promise<LinkedDevice> {
+    const epoch = state.epoch + 1;
+    const dataKey = random(KEY_LENGTH);
+    let log = device.log;
+    const statements: Uint8Array[] = [];
+    const body: StatementBody[] = [
+      ...before,
+      {
+        kind: 'rotate-epoch',
+        epoch,
+        commitment: dataKeyCommitment(device.accountId, epoch, dataKey),
+      },
+    ];
+    for (const item of body) {
+      const statement = signNext(log, device, item);
+      statements.push(statement);
+      log = [...log, statement];
+    }
+    const next = replayDeviceLog(log);
+    const wrap = (recipientKind: 1 | 2, recipientId: Uint8Array, kemPublic: Uint8Array) =>
+      encodeBinary(
+        wrapDataKey({
+          header: {
+            accountId: device.accountId,
+            epoch,
+            recipientKind,
+            recipientId,
+            senderDeviceId: device.record.deviceId,
+          },
+          dataKey,
+          recipientKemPublic: kemPublic,
+          senderSignSecret: device.secrets.signSecret,
+          ephemeralSeed: random(32),
+          signatureEntropy: random(32),
+        }),
+      );
+    const wraps = [
+      ...activeDevices(next).map(r => wrap(RecipientKind.Device, r.deviceId, r.kemPublic)),
+      wrap(RecipientKind.Recovery, ZERO_ID, next.recovery.kemPublic),
+    ];
+    await api.appendLog(token, {
+      statements: statements.map(encodeBinary),
+      wraps,
+      pairing: [],
+      expectedHead: { seq: state.head.seq, hash: bytesToHex(state.head.hash) },
+      ...(recoverySeal === undefined
+        ? {}
+        : { recoverySeal: recoverySeal ? encodeBinary(recoverySeal) : null }),
+    });
+    const saved = { ...device, log, dataKeys: { ...device.dataKeys, [epoch]: dataKey } };
+    await store.saveDevice(saved);
+    return saved;
+  }
+
+  /** Runs `change` on fresh state, again after a 409 (another device wrote meanwhile). */
+  async function withFreshLog<T>(
+    token: string,
+    start: LinkedDevice,
+    change: (device: LinkedDevice, state: DeviceLogState) => Promise<T>,
+  ): Promise<T> {
+    let device = start;
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      const refreshed = await refresh(token, device);
+      device = refreshed.device;
+      try {
+        return await change(device, refreshed.state);
+      } catch (error) {
+        if (error instanceof SyncApiError && error.status === 409) continue;
+        throw error;
+      }
+    }
+    throw new SyncClientError('busy');
+  }
+
+  /**
+   * A revocation (or a recovery change) left without its rotation, for instance by a device that left the
+   * account: any active device completes it before writing.
+   */
+  async function completeRotation(token: string, device: LinkedDevice, state: DeviceLogState) {
+    if (!state.rotationPending) return { device, state };
+    const rotated = await rotate(token, device, state, []);
+    return { device: rotated, state: replayDeviceLog(rotated.log) };
+  }
+
+  /** Adds a device to the account (ADD_DEVICE + data key wrapped for it), signed by this device. */
+  async function addDevice(
+    record: DeviceRecord,
+    extra: { pairingSecret?: Uint8Array; deviceRequest?: string },
+  ): Promise<void> {
+    const start = await linked();
+    await withSession(start, token =>
+      withFreshLog(token, start, async (fresh, freshState) => {
+        const { device, state } = await completeRotation(token, fresh, freshState);
+        if (state.devices[deviceKey(record.deviceId)]) {
+          throw new SyncClientError('already-in-account');
+        }
+        const statement = signNext(device.log, device, { kind: 'add-device', device: record });
+        const wrap = wrapDataKey({
+          header: {
+            accountId: device.accountId,
+            epoch: state.epoch,
+            recipientKind: RecipientKind.Device,
+            recipientId: record.deviceId,
+            senderDeviceId: device.record.deviceId,
+          },
+          dataKey: device.dataKeys[state.epoch],
+          recipientKemPublic: record.kemPublic,
+          senderSignSecret: device.secrets.signSecret,
+          ephemeralSeed: random(32),
+          signatureEntropy: random(32),
+        });
+        const pairing = extra.pairingSecret
+          ? [
+              {
+                deviceId: encodeId(record.deviceId),
+                confirmation: encodeBinary(
+                  pairingConfirmation(
+                    extra.pairingSecret,
+                    device.accountId,
+                    parseStatement(statement).hash,
+                  ),
+                ),
+              },
+            ]
+          : [];
+        await api.appendLog(token, {
+          statements: [encodeBinary(statement)],
+          wraps: [encodeBinary(wrap)],
+          pairing,
+          expectedHead: { seq: state.head.seq, hash: bytesToHex(state.head.hash) },
+          ...(extra.deviceRequest ? { deviceRequest: extra.deviceRequest } : {}),
+        });
+        // Kept only if the log, with this statement, still replays.
+        const log = [...device.log, statement];
+        replayDeviceLog(log);
+        await store.saveDevice({ ...device, log });
+      }),
+    );
+  }
+
+  /**
+   * Joins the signed-in user's account with the recovery key (SYNC_PROTOCOLE § 9.3): signs the statement
+   * adding this device, then opens the data key wrapped for the recovery key. The key never leaves the device.
+   */
+  async function joinWithRecoveryKey(recovery: RecoveryKeys): Promise<{ accountId: string }> {
+    if (await store.loadDevice()) throw new SyncClientError('already-linked');
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      const current = await api.accountStatus();
+      if (!current) throw new SyncClientError('no-account');
+      const log = current.statements.map(s => decodeBinary(s, 'statement'));
+      const state = replayDeviceLog(log);
+      const accountId = decodeId(current.accountId, 'account id');
+      if (!equalBytes(state.accountId, accountId)) throw new SyncClientError('account-mismatch');
+      if (!equalBytes(state.recovery.signPublic, recovery.signPublic)) {
+        throw new SyncClientError('wrong-recovery-code');
+      }
+      const { record, secrets } = newDevice();
+      const statement = signStatement(
+        {
+          ...nextPosition(state),
+          createdAt: seconds(),
+          signer: { kind: 'recovery' },
+          body: { kind: 'recovery-add-device', device: record },
+        },
+        recovery.signSecret,
+        random(32),
+      );
+      let answer;
+      try {
+        answer = await api.recover({
+          statements: [encodeBinary(statement)],
+          expectedHead: { seq: state.head.seq, hash: bytesToHex(state.head.hash) },
+        });
+      } catch (error) {
+        if (error instanceof SyncApiError && error.status === 409) continue;
+        throw error;
+      }
+      const nextLog = [...log, statement];
+      const next = replayDeviceLog(nextLog);
+      if (answer.accountId !== current.accountId) throw new SyncClientError('account-mismatch');
+      const dataKeys: Record<number, Uint8Array> = {};
+      for (const text of answer.recoveryWraps) {
+        const bytes = decodeBinary(text, 'key wrap');
+        const { header } = parseKeyWrap(bytes);
+        const info = next.epochs[header.epoch];
+        if (dataKeys[header.epoch] || !info) continue;
+        try {
+          dataKeys[header.epoch] = unwrapDataKey(bytes, {
+            accountId,
+            epoch: header.epoch,
+            recipientKind: RecipientKind.Recovery,
+            recipientId: ZERO_ID,
+            senderSignPublic: authorKeyFor(next, header.epoch, header.senderDeviceId),
+            commitment: info.commitment,
+            recipientKemSecret: recovery.kemSecret,
+          });
+        } catch (error) {
+          // An older epoch may have been wrapped for a replaced recovery key: only the current one matters.
+          if (header.epoch === next.epoch) throw error;
+        }
+      }
+      if (!dataKeys[next.epoch]) throw new SyncClientError('missing-key', `epoch ${next.epoch}`);
+      await store.saveDevice({
+        accountId,
+        record,
+        secrets,
+        log: nextLog,
+        dataKeys,
+        synced: null,
+      });
+      return { accountId: current.accountId };
+    }
+    throw new SyncClientError('busy');
+  }
+
+  /** The recovery key sealed in `seal`, if `wrapKey` opens it and it is still the key in force. */
+  function openSeal(
+    current: { accountId: string; statements: string[]; recoverySeal: string | null },
+    wrapKey: Uint8Array,
+  ): { state: RecoverySealState; recoveryKey?: Uint8Array } {
+    if (!current.recoverySeal) return { state: 'missing' };
+    const state = replayDeviceLog(current.statements.map(s => decodeBinary(s, 'statement')));
+    const accountId = decodeId(current.accountId, 'account id');
+    if (!equalBytes(state.accountId, accountId)) throw new SyncClientError('account-mismatch');
+    let recoveryKey: Uint8Array;
+    try {
+      recoveryKey = openRecoveryKey(decodeBinary(current.recoverySeal, 'recovery seal', 1024), {
+        accountId,
+        wrapKey,
+      });
+    } catch {
+      return { state: 'stale' };
+    }
+    const keys = deriveRecoveryKeys(recoveryKey);
+    if (!equalBytes(keys.signPublic, state.recovery.signPublic)) return { state: 'stale' };
+    return { state: 'ok', recoveryKey };
+  }
+
+  const sealFor = (accountId: Uint8Array, recoveryKey: Uint8Array, wrapKey: Uint8Array) =>
+    sealRecoveryKey({ accountId, recoveryKey, wrapKey, nonce: random(NONCE_LENGTH) });
+
+  /**
+   * New device whose request was approved: checks in the signed log that it was added, by the device whose
+   * code was shown, then keeps its keys. 'not-in-account' when the server does not know this device.
+   */
+  async function joinIfAdded(
+    pending: PendingPairing,
+    answer: NonNullable<NonNullable<PendingPairing['request']>['answer']>,
+  ): Promise<'paired' | 'not-in-account'> {
+    const expected = decodeId(answer.accountId, 'account id');
+    let accountId: Uint8Array;
+    try {
+      accountId = await login(pending.record, pending.secrets, expected);
+    } catch (error) {
+      if (error instanceof SyncApiError && error.status === 404) return 'not-in-account';
+      throw error;
+    }
+    const token = (session as { token: string }).token;
+    const log = (await api.log(token, -1)).map(s => decodeBinary(s, 'statement'));
+    const state = replayDeviceLog(log);
+    if (!equalBytes(state.accountId, accountId)) throw new SyncClientError('account-mismatch');
+    const entry = state.devices[deviceKey(pending.record.deviceId)];
+    const adder = entry ? parseStatement(log[entry.addedAtSeq]).signer : null;
+    if (
+      !entry?.active ||
+      entry.addedBy !== 'device' ||
+      !sameRecord(entry.record, pending.record) ||
+      adder?.kind !== 'device' ||
+      encodeId(adder.deviceId) !== answer.approverId
+    ) {
+      throw new SyncClientError('not-added');
+    }
+    const base = { accountId, record: pending.record, secrets: pending.secrets, dataKeys: {} };
+    const dataKeys = await fetchKeys(token, base, state);
+    await store.saveDevice({ ...base, log, dataKeys, synced: null });
+    await store.savePending(null);
+    return 'paired';
+  }
+
+  /** New recovery key: CHANGE_RECOVERY + rotation (+ its seal), from a device of the account. */
+  async function changeRecoveryKey(sealWith?: Uint8Array): Promise<{ recoveryCode: string }> {
+    const start = await linked();
+    const recoveryKey = random(KEY_LENGTH);
+    const recovery = deriveRecoveryKeys(recoveryKey);
+    await withSession(start, token =>
+      withFreshLog(token, start, async (fresh, freshState) => {
+        const { device, state } = await completeRotation(token, fresh, freshState);
+        await rotate(
+          token,
+          device,
+          state,
+          [
+            {
+              kind: 'change-recovery',
+              recoverySignPublic: recovery.signPublic,
+              recoveryKemPublic: recovery.kemPublic,
+            },
+          ],
+          sealWith ? sealFor(device.accountId, recoveryKey, sealWith) : null,
+        );
+      }),
+    );
+    return { recoveryCode: encodeRecoveryCode(recoveryKey) };
   }
 
   return {
     /** First device: creates the Moni account. The recovery code is returned once and never stored. */
     async createAccount(
       initial: BudgetState,
+      options: { sealWith?: Uint8Array } = {},
     ): Promise<{ accountId: string; recoveryCode: string }> {
       if (await store.loadDevice()) throw new SyncClientError('already-linked');
       const accountId = random(ID_LENGTH);
@@ -364,6 +751,9 @@ export function createSyncClient(options: SyncClientOptions) {
         genesis: encodeBinary(genesis),
         recoveryWrap: encodeBinary(recoveryWrap),
         version: encodeBinary(version.bytes),
+        ...(options.sealWith
+          ? { recoverySeal: encodeBinary(sealFor(accountId, recoveryKey, options.sealWith)) }
+          : {}),
       });
       if (
         created.accountId !== encodeId(accountId) ||
@@ -378,7 +768,7 @@ export function createSyncClient(options: SyncClientOptions) {
         secrets,
         log: [genesis],
         dataKeys: { 1: dataKey },
-        synced: { number: 1, hash: version.hash, base: initial },
+        synced: { number: 1, hash: version.hash, base: initial, epoch: 1 },
       });
       return { accountId: encodeId(accountId), recoveryCode: encodeRecoveryCode(recoveryKey) };
     },
@@ -388,76 +778,329 @@ export function createSyncClient(options: SyncClientOptions) {
      * recovery code (SYNC_PROTOCOLE § 9.3). The code never leaves the device: it signs the statement adding
      * this device and opens the data key wrapped for it. Production server only (it needs a signed-in user).
      */
-    async restoreWithRecoveryCode(code: string): Promise<{ accountId: string }> {
-      if (await store.loadDevice()) throw new SyncClientError('already-linked');
-      let recovery;
+    async restoreWithRecoveryCode(
+      code: string,
+      options: { sealWith?: Uint8Array } = {},
+    ): Promise<{ accountId: string }> {
+      let recoveryKey: Uint8Array;
       try {
-        recovery = deriveRecoveryKeys(decodeRecoveryCode(code));
+        recoveryKey = decodeRecoveryCode(code);
       } catch {
         throw new SyncClientError('wrong-recovery-code');
       }
-      for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-        const current = await api.accountStatus();
-        if (!current) throw new SyncClientError('no-account');
-        const log = current.statements.map(s => decodeBinary(s, 'statement'));
-        const state = replayDeviceLog(log);
-        const accountId = decodeId(current.accountId, 'account id');
-        if (!equalBytes(state.accountId, accountId)) throw new SyncClientError('account-mismatch');
-        if (!equalBytes(state.recovery.signPublic, recovery.signPublic)) {
-          throw new SyncClientError('wrong-recovery-code');
-        }
-        const { record, secrets } = newDevice();
-        const statement = signStatement(
-          {
-            ...nextPosition(state),
-            createdAt: seconds(),
-            signer: { kind: 'recovery' },
-            body: { kind: 'recovery-add-device', device: record },
-          },
-          recovery.signSecret,
-          random(32),
-        );
-        let answer;
+      const joined = await joinWithRecoveryKey(deriveRecoveryKeys(recoveryKey));
+      // The code is known here: the password can seal it again (forgotten password, older account).
+      // Best effort: the join already succeeded and must never fail because of the seal. A rotation left
+      // pending (the last device left) is completed first, since the server refuses a seal meanwhile;
+      // anything still missing is repaired by ensureRecoverySeal at the next set-up.
+      if (options.sealWith) {
+        const sealWith = options.sealWith;
         try {
-          answer = await api.recover({
+          const start = await linked();
+          await withSession(start, token =>
+            withFreshLog(token, start, async (fresh, freshState) => {
+              const { device } = await completeRotation(token, fresh, freshState);
+              const seal = sealFor(device.accountId, recoveryKey, sealWith);
+              await api.putRecoverySeal(token, encodeBinary(seal));
+            }),
+          );
+        } catch {
+          // Not sealed this time: the next set-up seals it (ensureRecoverySeal).
+        }
+      }
+      return joined;
+    },
+
+    /**
+     * New device of an email account (SYNC_PROTOCOLE § 15): opens the recovery key sealed by the password
+     * and joins with it, without QR code nor recovery code. 'no-seal' / 'stale-seal': another way is needed
+     * (request to another device, recovery code).
+     */
+    async joinWithPassword(
+      wrapKey: Uint8Array,
+    ): Promise<'joined' | 'no-account' | 'no-seal' | 'stale-seal'> {
+      if (await store.loadDevice()) throw new SyncClientError('already-linked');
+      const current = await api.accountStatus();
+      if (!current) return 'no-account';
+      const opened = openSeal(current, wrapKey);
+      if (opened.state === 'missing') return 'no-seal';
+      if (opened.state !== 'ok' || !opened.recoveryKey) return 'stale-seal';
+      await joinWithRecoveryKey(deriveRecoveryKeys(opened.recoveryKey));
+      return 'joined';
+    },
+
+    /** Whether the server's seal opens with this password key and holds the recovery key in force. */
+    async recoverySealState(wrapKey: Uint8Array): Promise<RecoverySealState> {
+      const current = await api.accountStatus();
+      if (!current) return 'no-account';
+      return openSeal(current, wrapKey).state;
+    },
+
+    /**
+     * Linked device of an email account: makes sure a new device can join with the password. If the seal
+     * is missing (older account) or made for another password (forgotten password), the recovery key is
+     * replaced and sealed again: the NEW recovery code is returned, to show once. Null when nothing changed.
+     */
+    async ensureRecoverySeal(wrapKey: Uint8Array): Promise<{ recoveryCode: string } | null> {
+      await linked();
+      const current = await api.accountStatus();
+      if (!current) throw new SyncClientError('no-account');
+      if (openSeal(current, wrapKey).state === 'ok') return null;
+      return changeRecoveryKey(wrapKey);
+    },
+
+    /**
+     * Password changed while signed in: the same recovery key, sealed again with the new password. When the
+     * old password does not open the seal, falls back to a new recovery key (returned, to show once).
+     */
+    async resealRecovery(
+      oldWrapKey: Uint8Array,
+      newWrapKey: Uint8Array,
+    ): Promise<{ recoveryCode: string } | null> {
+      const device = await linked();
+      const current = await api.accountStatus();
+      if (!current) throw new SyncClientError('no-account');
+      const opened = openSeal(current, oldWrapKey);
+      if (opened.state === 'ok' && opened.recoveryKey) {
+        const seal = sealFor(device.accountId, opened.recoveryKey, newWrapKey);
+        await withSession(device, token => api.putRecoverySeal(token, encodeBinary(seal)));
+        return null;
+      }
+      if (openSeal(current, newWrapKey).state === 'ok') return null;
+      return changeRecoveryKey(newWrapKey);
+    },
+
+    /** New recovery code: the old one stops working (its wraps are no longer served). Shown once. */
+    changeRecovery: (options: { sealWith?: Uint8Array } = {}) =>
+      changeRecoveryKey(options.sealWith),
+
+    /**
+     * Removes a device from the account (SYNC_PROTOCOLE § 9.4): REVOKE_DEVICE + ROTATE_EPOCH in one append.
+     * The server refuses the device at once; the next sync re-encrypts the budget with the new key, which
+     * the revoked device never receives.
+     */
+    async revokeDevice(deviceId: string): Promise<void> {
+      const start = await linked();
+      if (deviceId === encodeId(start.record.deviceId)) {
+        throw new SyncClientError('invalid-data', 'use leave() for this device');
+      }
+      const target = decodeId(deviceId, 'device id');
+      await withSession(start, token =>
+        withFreshLog(token, start, async (device, state) => {
+          if (!state.devices[deviceId]?.active) throw new SyncClientError('not-added');
+          await rotate(token, device, state, [{ kind: 'revoke-device', deviceId: target }]);
+        }),
+      );
+    },
+
+    /**
+     * This device leaves the account (sign-out): it revokes itself. It can no longer sign the rotation; the
+     * next device that syncs completes it. The caller then forgets the local keys.
+     */
+    async leave(): Promise<void> {
+      const start = await linked();
+      await withSession(start, token =>
+        withFreshLog(token, start, async (device, state) => {
+          const statement = signNext(device.log, device, {
+            kind: 'revoke-device',
+            deviceId: device.record.deviceId,
+          });
+          await api.appendLog(token, {
             statements: [encodeBinary(statement)],
+            wraps: [],
+            pairing: [],
             expectedHead: { seq: state.head.seq, hash: bytesToHex(state.head.hash) },
           });
-        } catch (error) {
-          if (error instanceof SyncApiError && error.status === 409) continue;
-          throw error;
+        }),
+      );
+      session = null;
+    },
+
+    /** Devices of the account, from the signed log (refreshed from the server first). */
+    async devices(options: { offline?: boolean } = {}): Promise<DeviceInfo[]> {
+      let device = await linked();
+      if (!options.offline) {
+        device = await withSession(device, async token => (await refresh(token, device)).device);
+      }
+      const state = replayDeviceLog(device.log);
+      const own = encodeId(device.record.deviceId);
+      const createdAt = (seq: number) => parseStatement(device.log[seq]).createdAt * 1000;
+      return Object.entries(state.devices)
+        .map(([id, entry]) => ({
+          deviceId: id,
+          active: entry.active,
+          addedBy: entry.addedBy,
+          addedAt: createdAt(entry.addedAtSeq),
+          ...(entry.revokedAtSeq !== undefined ? { revokedAt: createdAt(entry.revokedAtSeq) } : {}),
+          thisDevice: id === own,
+        }))
+        .sort((a, b) => a.addedAt - b.addedAt);
+    },
+
+    /* ---------- device requests (SYNC_PROTOCOLE § 16) ---------- */
+
+    /** New device of a signed-in user: asks the account's devices to add it. */
+    async requestDevice(): Promise<void> {
+      if (await store.loadDevice()) throw new SyncClientError('already-linked');
+      const { record, secrets } = newDevice();
+      const nonce = random(REQUEST_NONCE_LENGTH);
+      const created = await api.createDeviceRequest({
+        record: encodeBinary(encodeDeviceRecord(record)),
+        commitment: encodeBinary(deviceRequestCommitment(nonce)),
+      });
+      await store.savePending({ record, secrets, secret: nonce, request: { id: created.id } });
+    },
+
+    /**
+     * New device: follows its request. Reveals its nonce once a device answered, then shows the code;
+     * once approved, checks that it was added to the account and by the device of the code.
+     */
+    async checkDeviceRequest(): Promise<DeviceRequestProgress> {
+      const pending = await store.loadPending();
+      if (!pending?.request) throw new SyncClientError('no-pending-pairing');
+      if (await store.loadDevice()) throw new SyncClientError('already-linked');
+      let view: DeviceRequestInfo;
+      try {
+        view = await api.deviceRequest(pending.request.id);
+      } catch (error) {
+        if (error instanceof SyncApiError && error.status === 404) {
+          // Expired or purged. If it was approved meanwhile, this device is in the account: the signed
+          // log says so, and its keys must be kept (otherwise it stays there as a ghost).
+          const answer = pending.request.answer;
+          if (answer && (await joinIfAdded(pending, answer)) === 'paired') {
+            return { state: 'paired' };
+          }
+          await store.savePending(null);
+          return { state: 'declined' };
         }
-        const nextLog = [...log, statement];
-        const next = replayDeviceLog(nextLog);
-        if (answer.accountId !== current.accountId) throw new SyncClientError('account-mismatch');
-        const dataKeys: Record<number, Uint8Array> = {};
-        for (const text of answer.recoveryWraps) {
-          const bytes = decodeBinary(text, 'key wrap');
-          const { header } = parseKeyWrap(bytes);
-          const info = next.epochs[header.epoch];
-          if (dataKeys[header.epoch] || !info) continue;
-          dataKeys[header.epoch] = unwrapDataKey(bytes, {
-            accountId,
-            epoch: header.epoch,
-            recipientKind: RecipientKind.Recovery,
-            recipientId: ZERO_ID,
-            senderSignPublic: authorKeyFor(next, header.epoch, header.senderDeviceId),
-            commitment: info.commitment,
-            recipientKemSecret: recovery.kemSecret,
+        throw error;
+      }
+      if (view.status === 'declined') {
+        await store.savePending(null);
+        return { state: 'declined' };
+      }
+      let answer = pending.request.answer;
+      if (!answer) {
+        if (!view.approver) return { state: 'waiting' };
+        // The first answer is the one the code covers: it is kept, whatever the server says later.
+        answer = {
+          accountId: encodeId(view.accountId),
+          approverId: encodeId(view.approver.deviceId),
+          approverNonce: view.approver.nonce,
+        };
+        await store.savePending({ ...pending, request: { ...pending.request, answer } });
+      }
+      if (!view.requesterNonce)
+        await api.revealDeviceRequest(pending.request.id, encodeBinary(pending.secret));
+      const code = deviceRequestCode({
+        record: pending.record,
+        accountId: decodeId(answer.accountId, 'account id'),
+        approverDeviceId: decodeId(answer.approverId, 'approver id'),
+        requesterNonce: pending.secret,
+        approverNonce: answer.approverNonce,
+      });
+      if (view.status !== 'approved') return { state: 'confirm', code };
+      return (await joinIfAdded(pending, answer)) === 'paired'
+        ? { state: 'paired' }
+        : { state: 'confirm', code };
+    },
+
+    /**
+     * New device: gives up its request. The server is told (the request closes on every device), then
+     * the keys are forgotten. The server refuses (409) once a device of the account is adding this one
+     * ('approving') or has added it: this device then keeps its keys rather than leaving a ghost device,
+     * and joins ('paired') or waits for the addition to finish ('approving').
+     */
+    async cancelDeviceRequest(): Promise<'cancelled' | 'paired' | 'approving'> {
+      const pending = await store.loadPending();
+      if (pending?.request) {
+        try {
+          await api.cancelDeviceRequest(pending.request.id);
+        } catch (error) {
+          const answer = pending.request.answer;
+          if (error instanceof SyncApiError && error.status === 409 && answer) {
+            if ((await joinIfAdded(pending, answer)) === 'paired') return 'paired';
+            const view = await api.deviceRequest(pending.request.id).catch(() => null);
+            if (view?.status === 'approving' || view?.status === 'approved') return 'approving';
+          }
+          // Offline, declined or expired: it closes on its own (an approval in between would show the
+          // device in the list, where it can be removed).
+        }
+      }
+      await store.savePending(null);
+      return 'cancelled';
+    },
+
+    /**
+     * Device of the account: the open requests. Answers the new ones with its own nonce (so the code can be
+     * computed), and gives the code once the new device revealed its nonce.
+     */
+    async deviceRequests(): Promise<IncomingDeviceRequest[]> {
+      const device = await linked();
+      const own = encodeId(device.record.deviceId);
+      return withSession(device, async token => {
+        const out: IncomingDeviceRequest[] = [];
+        for (const listed of await api.deviceRequests(token)) {
+          let view = listed;
+          if (view.status !== 'pending') continue;
+          let mine = answered.get(view.id);
+          if (!mine && !view.approver) {
+            let record: DeviceRecord;
+            try {
+              record = decodeDeviceRecord(view.record);
+            } catch {
+              continue;
+            }
+            const nonce = random(REQUEST_NONCE_LENGTH);
+            try {
+              view = await api.answerDeviceRequest(token, view.id, encodeBinary(nonce));
+            } catch (error) {
+              if (error instanceof SyncApiError && error.status === 409) continue;
+              throw error;
+            }
+            mine = { record, commitment: listed.commitment, nonce };
+            answered.set(view.id, mine);
+          }
+          // Answered by another device, or by this one before the app restarted: not ours to approve.
+          if (!mine || !view.approver || encodeId(view.approver.deviceId) !== own) continue;
+          if (
+            !mine.requesterNonce &&
+            view.requesterNonce &&
+            equalBytes(deviceRequestCommitment(view.requesterNonce), mine.commitment)
+          ) {
+            mine.requesterNonce = view.requesterNonce;
+          }
+          out.push({
+            id: view.id,
+            deviceId: encodeId(mine.record.deviceId),
+            createdAt: view.createdAt,
+            code: mine.requesterNonce
+              ? deviceRequestCode({
+                  record: mine.record,
+                  accountId: device.accountId,
+                  approverDeviceId: device.record.deviceId,
+                  requesterNonce: mine.requesterNonce,
+                  approverNonce: mine.nonce,
+                })
+              : null,
           });
         }
-        if (!dataKeys[next.epoch]) throw new SyncClientError('missing-key', `epoch ${next.epoch}`);
-        await store.saveDevice({
-          accountId,
-          record,
-          secrets,
-          log: nextLog,
-          dataKeys,
-          synced: null,
-        });
-        return { accountId: current.accountId };
-      }
-      throw new SyncClientError('busy');
+        return out;
+      });
+    },
+
+    /** Device of the account, after the user saw the same code on both screens: adds the new device. */
+    async approveDeviceRequest(id: string): Promise<void> {
+      const mine = answered.get(id);
+      if (!mine?.requesterNonce) throw new SyncClientError('not-ready');
+      await addDevice(mine.record, { deviceRequest: id });
+      answered.delete(id);
+    },
+
+    async declineDeviceRequest(id: string): Promise<void> {
+      const device = await linked();
+      await withSession(device, token => api.declineDeviceRequest(token, id));
+      answered.delete(id);
     },
 
     /** New device: creates its keys and returns the content of the QR code to show (base64). */
@@ -477,69 +1120,7 @@ export function createSyncClient(options: SyncClientOptions) {
       } catch {
         throw new SyncClientError('invalid-data', 'this QR code is not a Moni pairing offer');
       }
-      let device = await linked();
-      await withSession(device, async token => {
-        for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-          const refreshed = await refresh(token, device);
-          device = refreshed.device;
-          const { state } = refreshed;
-          if (state.devices[deviceKey(offer.record.deviceId)]) {
-            throw new SyncClientError('already-in-account');
-          }
-          const statement = signStatement(
-            {
-              ...nextPosition(state),
-              createdAt: seconds(),
-              signer: { kind: 'device', deviceId: device.record.deviceId },
-              body: { kind: 'add-device', device: offer.record },
-            },
-            device.secrets.signSecret,
-            random(32),
-          );
-          const wrap = wrapDataKey({
-            header: {
-              accountId: device.accountId,
-              epoch: state.epoch,
-              recipientKind: RecipientKind.Device,
-              recipientId: offer.record.deviceId,
-              senderDeviceId: device.record.deviceId,
-            },
-            dataKey: device.dataKeys[state.epoch],
-            recipientKemPublic: offer.record.kemPublic,
-            senderSignSecret: device.secrets.signSecret,
-            ephemeralSeed: random(32),
-            signatureEntropy: random(32),
-          });
-          const confirmation = pairingConfirmation(
-            offer.secret,
-            device.accountId,
-            parseStatement(statement).hash,
-          );
-          try {
-            await api.appendLog(token, {
-              statements: [encodeBinary(statement)],
-              wraps: [encodeBinary(wrap)],
-              pairing: [
-                {
-                  deviceId: encodeId(offer.record.deviceId),
-                  confirmation: encodeBinary(confirmation),
-                },
-              ],
-              expectedHead: { seq: state.head.seq, hash: bytesToHex(state.head.hash) },
-            });
-          } catch (error) {
-            if (error instanceof SyncApiError && error.status === 409) continue;
-            throw error;
-          }
-          // Kept only if the log, with this statement, still replays.
-          const log = [...device.log, statement];
-          replayDeviceLog(log);
-          device = { ...device, log };
-          await store.saveDevice(device);
-          return;
-        }
-        throw new SyncClientError('busy');
-      });
+      await addDevice(offer.record, { pairingSecret: offer.secret });
       return { deviceId: encodeId(offer.record.deviceId) };
     },
 
@@ -597,12 +1178,21 @@ export function createSyncClient(options: SyncClientOptions) {
      * uploads the result when it differs. Retries when another device uploaded meanwhile.
      */
     async sync(local: BudgetState | null, today: Day): Promise<SyncResult> {
-      let device = await linked();
-      return withSession(device, async token => {
+      const start = await linked();
+      return withSession(start, async token => {
+        let device = start;
         for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
           const refreshed = await refresh(token, device);
-          device = refreshed.device;
-          const logState = refreshed.state;
+          ({ device } = refreshed);
+          let logState = refreshed.state;
+          if (logState.rotationPending) {
+            try {
+              ({ device, state: logState } = await completeRotation(token, device, logState));
+            } catch (error) {
+              if (error instanceof SyncApiError && error.status === 409) continue;
+              throw error;
+            }
+          }
           const head = await api.head(token);
           const synced = device.synced;
           if (
@@ -617,11 +1207,14 @@ export function createSyncClient(options: SyncClientOptions) {
               ? await download(token, device, logState, head, today)
               : null;
           const base = synced?.base ?? null;
+          // The head was written with an older data key (rotation): it is written again with the new one.
+          const headEpoch = remote ? remote.epoch : (synced?.epoch ?? 1);
+          const stale = headEpoch < logState.epoch;
 
           let target: BudgetState;
           let conflicts: MergeConflict[] = [];
           if (remote === null) {
-            if (local === null || same(base, local)) {
+            if (!stale && (local === null || same(base, local))) {
               return {
                 state: local ?? (base as BudgetState),
                 conflicts,
@@ -630,20 +1223,28 @@ export function createSyncClient(options: SyncClientOptions) {
                 version: head.number,
               };
             }
-            target = local;
+            target = local ?? (base as BudgetState);
           } else if (local === null) {
-            target = remote;
+            target = remote.budget;
           } else {
-            const merged = mergeStates(base, local, remote, { prefer: 'remote' });
+            const merged = mergeStates(base, local, remote.budget, { prefer: 'remote' });
             target = merged.state;
             conflicts = merged.conflicts;
           }
 
-          if (remote !== null && same(target, remote)) {
-            device = { ...device, synced: { number: head.number, hash: head.hash, base: remote } };
+          if (remote !== null && !stale && same(target, remote.budget)) {
+            device = {
+              ...device,
+              synced: {
+                number: head.number,
+                hash: head.hash,
+                base: remote.budget,
+                epoch: remote.epoch,
+              },
+            };
             await store.saveDevice(device);
             return {
-              state: remote,
+              state: remote.budget,
               conflicts,
               downloaded: true,
               uploaded: false,
@@ -671,7 +1272,7 @@ export function createSyncClient(options: SyncClientOptions) {
           }
           device = {
             ...device,
-            synced: { number: head.number + 1, hash: sealed.hash, base: target },
+            synced: { number: head.number + 1, hash: sealed.hash, base: target, epoch },
           };
           await store.saveDevice(device);
           return {

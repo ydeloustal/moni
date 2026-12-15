@@ -5,7 +5,14 @@ import { account, rule, state, tx } from '@/test/fixtures';
 import type { BudgetState } from '@/types/domain';
 import { diffStates, isEmptyChangeSet } from '../diff';
 import { createIndexedDbRepository } from '../indexedDbRepository';
-import { loadBudget, saveBudget, saveSnapshot } from '../persistence';
+import {
+  deleteSafetyCopy,
+  loadBudget,
+  listSafetyCopies,
+  saveBudget,
+  saveSafetyCopy,
+  saveSnapshot,
+} from '../persistence';
 import { createSqliteRepository } from '../sqlite/sqliteRepository';
 import type { BudgetRepository } from '../types';
 import { nodeSqlite } from './nodeSqlite';
@@ -211,6 +218,30 @@ describe.each(backends)('%s repository', (_name, factory) => {
     };
     await expect(repository.write(poisoned)).rejects.toThrow();
     expect(((await repository.read()) as BudgetState).goals).toHaveLength(1);
+  });
+
+  it('keeps every safety copy apart from the snapshots, across restarts, until deleted', async () => {
+    const { repository, reopen } = factory();
+    await repository.open();
+    const first = sample();
+    const second = state({ txs: [tx({ id: 'other', amount: 7, date: '2026-10-02' })] });
+    const firstId = await saveSafetyCopy(repository, first, 'alice');
+    await saveSafetyCopy(repository, second, null);
+    for (let i = 0; i < 6; i++) await saveSnapshot(repository, state({}));
+    expect(await repository.readSnapshots()).toHaveLength(3);
+
+    const again = reopen();
+    const copies = await listSafetyCopies(again, TODAY);
+    // Newest first, none overwritten, owners kept.
+    expect(copies.map(c => [c.state, c.owner])).toEqual([
+      [second, null],
+      [first, 'alice'],
+    ]);
+    expect(Date.parse(copies[0].createdAt)).not.toBeNaN();
+    await deleteSafetyCopy(again, firstId);
+    expect((await listSafetyCopies(again, TODAY)).map(c => c.state)).toEqual([second]);
+    await again.clearAll();
+    expect(await listSafetyCopies(again, TODAY)).toEqual([]);
   });
 });
 

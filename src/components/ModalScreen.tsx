@@ -15,10 +15,24 @@ import { AppText } from './AppText';
 import { Icon } from './Icon';
 import type { InteractionState } from './pressable';
 
-/** Closes a modal, or goes to `fallback` when the modal was opened directly (web deep link). */
-export function closeModal(fallback: '/' | '/operations' | '/savings' | '/settings' = '/') {
+export type FallbackRoute =
+  '/' | '/operations' | '/savings' | '/settings' | '/security' | '/categories';
+
+/**
+ * Goes back, or to `fallback` when there is nothing to go back to (page opened directly from a link or after a
+ * reload on the web): never a dead end.
+ */
+export function goBack(fallback: FallbackRoute = '/') {
   if (router.canGoBack()) router.back();
   else router.replace(fallback);
+}
+
+/** Closes a modal, or goes to `fallback` when the modal was opened directly (web deep link). */
+export const closeModal = goBack;
+
+/** Back to the dashboard, removing the pages above it (replaces the page when it is not in the stack). */
+export function goHome() {
+  router.dismissTo('/');
 }
 
 /** Form-style window: title bar with a close button, scrollable body, sticky footer. */

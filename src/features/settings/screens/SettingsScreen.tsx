@@ -17,9 +17,11 @@ import {
   useConfirm,
   Pastille,
 } from '@/components';
+import { SyncIndicator } from '@/features/account/components/SyncIndicator';
 import { accountsEnabled } from '@/features/account/useAccountAutoSync';
 import { updateSettings } from '@/features/budget/domain/actions';
-import { LockSettings } from '@/features/lock/components/LockSettings';
+import { autoLockLabel } from '@/features/lock/domain/pin';
+import { useLockConfig } from '@/features/lock/hooks/useLockConfig';
 import { commit, useBudget } from '@/hooks/useBudget';
 import { useToday } from '@/hooks/useToday';
 import {
@@ -32,6 +34,7 @@ import { space, useTheme } from '@/theme';
 import { dayLongLabel } from '@/utils/dates';
 import { centsToInput, formatMoney, parseAmount } from '@/utils/money';
 import { AccentPicker } from '../components/AccentPicker';
+import { SafetyCopyRow } from '../components/SafetyCopyRow';
 
 export function SettingsScreen() {
   const state = useBudget();
@@ -41,6 +44,7 @@ export function SettingsScreen() {
   const [buffer, setBuffer] = useState(centsToInput(state.settings.buffer));
   const [bufferError, setBufferError] = useState<string | null>(null);
   const [wiped, setWiped] = useState(false);
+  const lock = useLockConfig();
 
   function saveBuffer() {
     const cents = parseAmount(buffer);
@@ -82,6 +86,93 @@ export function SettingsScreen() {
       ) : null}
       <Grid max={2}>
         <View style={{ gap: space.lg }}>
+          <Card title="Sécurité">
+            <ListRow
+              left={<Pastille icon="lock" color={c.accent} />}
+              title="Verrouillage et sécurité"
+              subtitle={
+                lock === null
+                  ? undefined
+                  : lock.pin
+                    ? `Code activé, verrouillage ${autoLockLabel(lock.delayMs)}`
+                    : 'Verrouillage par code désactivé'
+              }
+              onPress={() => router.push('/security')}
+              accessibilityHint="Code de verrouillage, délai, biométrie"
+            />
+          </Card>
+          {accountsEnabled ? (
+            <Card title="Compte Moni">
+              <ListRow
+                left={<Pastille icon="shield" color={c.accent} />}
+                title="Compte et synchronisation"
+                subtitle="Chiffrée de bout en bout entre tes appareils · bêta"
+                onPress={() => router.push('/moni-account')}
+              />
+              <SyncIndicator detailed />
+            </Card>
+          ) : null}
+          <Card title="Mes données">
+            <ListRow
+              left={<Pastille icon="download" color={c.accent} />}
+              title="Sauvegarder, exporter, importer"
+              subtitle={
+                state.settings.lastBackupAt
+                  ? `Dernière sauvegarde le ${dayLongLabel(state.settings.lastBackupAt)}`
+                  : 'Aucune sauvegarde pour l’instant'
+              }
+              onPress={() => router.push('/backup')}
+            />
+            <Divider />
+            <ListRow
+              left={<Pastille icon="qr" color={c.accent} />}
+              title="Envoyer vers un autre appareil"
+              subtitle="Par QR code, sans compte ni serveur"
+              onPress={() => router.push('/transfer-send')}
+            />
+            <Divider />
+            <ListRow
+              left={<Pastille icon="scan" color={c.accent} />}
+              title="Recevoir depuis un autre appareil"
+              subtitle="Remplace les données de cet appareil"
+              onPress={() => router.push('/transfer-receive')}
+            />
+            <SafetyCopyRow />
+          </Card>
+          <Card
+            title="Budget"
+            subtitle="Le plan d’épargne ne fait jamais descendre ton compte courant sous la marge de sécurité."
+          >
+            <TextField
+              label="Marge de sécurité"
+              value={buffer}
+              onChangeText={v => {
+                setBuffer(v);
+                setBufferError(null);
+              }}
+              onSubmitEditing={saveBuffer}
+              keyboardType="decimal-pad"
+              suffix="€"
+              error={bufferError}
+            />
+            <Row style={{ justifyContent: 'flex-end' }}>
+              <Button label="Enregistrer" onPress={saveBuffer} />
+            </Row>
+            <Divider />
+            <ListRow
+              left={<Pastille icon="tag" color={c.accent} />}
+              title="Catégories"
+              onPress={() => router.push('/categories')}
+            />
+            <Divider />
+            <ListRow
+              left={<Pastille icon="music" color={c.accent} />}
+              title="Abonnements"
+              onPress={() => router.push('/subscriptions')}
+            />
+          </Card>
+        </View>
+        <View style={{ gap: space.lg }}>
           <Card title="Apparence">
             <Segmented<ThemePreference>
               label="Thème"
@@ -98,68 +189,15 @@ export function SettingsScreen() {
               onChange={accent => setPreferences({ accent })}
             />
           </Card>
-          <LockSettings />
-          <Card
-            title="Marge de sécurité"
-            subtitle="Le plan d’épargne ne fait jamais descendre ton compte courant sous ce montant."
-          >
-            <TextField
-              label="Montant"
-              value={buffer}
-              onChangeText={v => {
-                setBuffer(v);
-                setBufferError(null);
-              }}
-              onSubmitEditing={saveBuffer}
-              keyboardType="decimal-pad"
-              suffix="€"
-              error={bufferError}
-            />
-            <Row style={{ justifyContent: 'flex-end' }}>
-              <Button label="Enregistrer" onPress={saveBuffer} />
-            </Row>
-          </Card>
-        </View>
-        <View style={{ gap: space.lg }}>
-          {accountsEnabled ? (
-            <Card title="Compte Moni">
-              <ListRow
-                left={<Pastille icon="shield" color={c.accent} />}
-                title="Compte et synchronisation"
-                subtitle="Chiffrée de bout en bout entre tes appareils · bêta"
-                onPress={() => router.push('/moni-account')}
-              />
-            </Card>
-          ) : null}
-          <Card title="Mes données">
-            <ListRow
-              left={<Pastille icon="download" color={c.accent} />}
-              title="Sauvegarder, exporter, importer"
-              subtitle={
-                state.settings.lastBackupAt
-                  ? `Dernière sauvegarde le ${dayLongLabel(state.settings.lastBackupAt)}`
-                  : 'Aucune sauvegarde pour l’instant'
-              }
-              onPress={() => router.push('/backup')}
-            />
-            <Divider />
-            <ListRow
-              left={<Pastille icon="tag" color={c.accent} />}
-              title="Catégories"
-              onPress={() => router.push('/categories')}
-            />
-            <Divider />
-            <ListRow
-              left={<Pastille icon="music" color={c.accent} />}
-              title="Abonnements"
-              onPress={() => router.push('/subscriptions')}
-            />
-          </Card>
           <Card title="Informations">
             <ListRow
               left={<Pastille icon="shield" color={c.accent} />}
               title="Confidentialité"
-              subtitle="Aucun traceur, aucune connexion"
+              subtitle={
+                accountsEnabled
+                  ? 'Aucun traceur, compte facultatif'
+                  : 'Aucun traceur, aucune connexion'
+              }
               onPress={() => router.push('/privacy')}
             />
             <Divider />

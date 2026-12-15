@@ -370,6 +370,34 @@ export function createSqliteRepository(
       }
     },
 
+    async listSafetyCopies() {
+      const rows = await db().all<{
+        id: number;
+        created_at: string;
+        owner: string | null;
+        data: string;
+      }>('SELECT id, created_at, owner, data FROM safety_copies ORDER BY id DESC');
+      return rows.map(r => ({ id: r.id, createdAt: r.created_at, owner: r.owner, data: r.data }));
+    },
+
+    async addSafetyCopy(data, owner) {
+      let id = 0;
+      await db().transaction(async tx => {
+        await tx.run('INSERT INTO safety_copies (created_at, owner, data) VALUES (?, ?, ?)', [
+          new Date().toISOString(),
+          owner,
+          data,
+        ]);
+        const [row] = await tx.all<{ id: number }>('SELECT last_insert_rowid() AS id');
+        id = row.id;
+      });
+      return id;
+    },
+
+    async deleteSafetyCopy(id) {
+      await db().run('DELETE FROM safety_copies WHERE id = ?', [id]);
+    },
+
     async clearAll() {
       await db().transaction(async tx => {
         await applyChanges(tx, {
@@ -386,6 +414,7 @@ export function createSqliteRepository(
         });
         await tx.exec('DELETE FROM snapshots');
         await tx.exec('DELETE FROM sync_state');
+        await tx.exec('DELETE FROM safety_copies');
       });
       await db().exec('VACUUM');
     },

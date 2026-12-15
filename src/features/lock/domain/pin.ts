@@ -4,13 +4,17 @@
  * The PIN is never stored: only a salted PBKDF2-SHA256 hash, in the platform's secure storage
  * (Keychain / Android Keystore). A 6-digit PIN has only 10^6 values, so the real protection is the secure
  * storage plus the growing waiting time after repeated failures.
+ *
+ * Iterations are therefore kept low: an attacker who reads the secure storage tries the 10^6 PINs in seconds
+ * whatever the count, while @noble/hashes runs in pure JS and Hermes has no JIT, so 50 000 iterations took
+ * 10 to 20 s per unlock on a phone. Records made with more iterations are re-hashed after a successful unlock.
  */
 import { pbkdf2Async } from '@noble/hashes/pbkdf2.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { fromBase64, toBase64 } from '@/utils/base64';
 
 export const PIN_LENGTH = 6;
-export const PIN_ITERATIONS = 50_000;
+export const PIN_ITERATIONS = 1_000;
 /** Failed attempts allowed before waiting times start. */
 export const FREE_ATTEMPTS = 5;
 
@@ -77,6 +81,9 @@ export async function verifyPin(pin: string, record: PinRecord): Promise<boolean
   return equalBytes(actual, fromBase64(record.hash));
 }
 
+/** True when the record was made with more iterations than today's setting (slow to verify). */
+export const needsRehash = (record: PinRecord): boolean => record.iterations > PIN_ITERATIONS;
+
 export function parsePinRecord(raw: string | null): PinRecord | null {
   if (!raw) return null;
   try {
@@ -116,8 +123,71 @@ export function recordFailure(throttle: Throttle, now: number): Throttle {
 export const remainingWait = (throttle: Throttle, now: number): number =>
   Math.max(0, throttle.lockedUntil - now);
 
-/** Re-lock when the app comes back after this long in the background. */
-export const RELOCK_AFTER_MS = 60_000;
+/** Automatic lock delays offered to the user (time spent in the background, or since the tab was left). */
+export const AUTO_LOCK_DELAYS = [
+  { ms: 0, label: 'Immédiat', long: 'immédiatement' },
+  { ms: 60_000, label: '1 min', long: 'après 1 minute' },
+  { ms: 5 * 60_000, label: '5 min', long: 'après 5 minutes' },
+  { ms: 15 * 60_000, label: '15 min', long: 'après 15 minutes' },
+  { ms: 60 * 60_000, label: '1 h', long: 'après 1 heure' },
+] as const;
 
-export const shouldRelock = (backgroundedAt: number | null, now: number): boolean =>
-  backgroundedAt !== null && now - backgroundedAt >= RELOCK_AFTER_MS;
+export type AutoLockDelay = (typeof AUTO_LOCK_DELAYS)[number]['ms'];
+
+/** Default delay of a PIN created since the setting exists. */
+export const DEFAULT_AUTO_LOCK_MS: AutoLockDelay = 5 * 60_000;
+
+/** Delay of PINs created before the setting existed: they locked after one minute, and still do. */
+export const LEGACY_AUTO_LOCK_MS: AutoLockDelay = 60_000;
+
+/**
+ * The stored delay. `legacyPin`: a PIN exists but no delay was ever stored (installation from before the
+ * setting): it keeps its one minute until the user chooses another delay.
+ */
+export function parseAutoLockDelay(raw: string | null, legacyPin = false): AutoLockDelay {
+  const value = Number(raw);
+  const known = AUTO_LOCK_DELAYS.find(d => raw !== null && raw !== '' && d.ms === value);
+  if (known) return known.ms;
+  return raw === null && legacyPin ? LEGACY_AUTO_LOCK_MS : DEFAULT_AUTO_LOCK_MS;
+}
+
+export const autoLockLabel = (delay: number): string =>
+  AUTO_LOCK_DELAYS.find(d => d.ms === delay)?.long ?? '';
+
+/** Re-lock when the app comes back after at least `delayMs` in the background. */
+export const shouldRelock = (
+  backgroundedAt: number | null,
+  now: number,
+  delayMs: number,
+): boolean => backgroundedAt !== null && now - backgroundedAt >= delayMs;
+
+/**
+ * Web: "unlocked" state kept in the tab's sessionStorage, so a reload does not ask for the PIN again.
+ * It holds a deadline only: never the PIN nor its hash.
+ */
+export interface UnlockSession {
+  v: 1;
+  /** Epoch ms after which the tab must be unlocked again. */
+  until: number;
+}
+
+export function parseUnlockSession(raw: string | null): UnlockSession | null {
+  if (!raw) return null;
+  try {
+    const s = JSON.parse(raw) as Partial<UnlockSession>;
+    if (s.v !== 1 || typeof s.until !== 'number' || !Number.isFinite(s.until)) return null;
+    return { v: 1, until: s.until };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True while the session is valid. A deadline further away than the longest delay is refused: it was not
+ * written by Moni (or the clock went back), and staying locked is the safe choice.
+ */
+export function isSessionValid(session: UnlockSession | null, now: number): boolean {
+  if (!session) return false;
+  const longest = AUTO_LOCK_DELAYS[AUTO_LOCK_DELAYS.length - 1].ms;
+  return now < session.until && session.until - now <= longest;
+}

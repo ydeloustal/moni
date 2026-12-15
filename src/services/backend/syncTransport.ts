@@ -6,18 +6,21 @@
 import type { ApiResponse } from '@/features/sync/domain/api';
 import type { SyncTransport } from '@/features/sync/services/transport';
 import { backendConfig } from './config';
-import { supabase } from './supabase';
+import { currentSession } from './supabase';
+import { fetchWithTimeout } from './timeoutFetch';
+
+export { REQUEST_TIMEOUT_MS } from './timeoutFetch';
 
 async function accessToken(): Promise<string | null> {
-  const { data } = await supabase().auth.getSession();
-  return data.session?.access_token ?? null;
+  return (await currentSession())?.access_token ?? null;
 }
 
 async function call(path: string, init: RequestInit): Promise<ApiResponse> {
   if (!backendConfig) throw new Error('Moni accounts are not part of this build.');
   const token = await accessToken();
   if (!token) return { status: 401, body: { error: 'unauthorized', detail: 'signed out' } };
-  const response = await fetch(`${backendConfig.supabaseUrl}/functions/v1/sync${path}`, {
+  // The whole answer must arrive within REQUEST_TIMEOUT_MS (RequestTimeoutError otherwise).
+  const response = await fetchWithTimeout(`${backendConfig.supabaseUrl}/functions/v1/sync${path}`, {
     ...init,
     headers: {
       ...(init.headers as Record<string, string>),

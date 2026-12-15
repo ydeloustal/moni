@@ -2,10 +2,13 @@
  * End-to-end check of Moni accounts against the LOCAL Supabase stack (`npx supabase start`, then
  * `npx supabase functions serve sync`): `npm run supabase:e2e`. Fictitious data only.
  *
- * Scenario: a user signs up and confirms the email (admin API), signs in with a password, sets up TOTP;
- * a device creates the sync account and uploads; a second device restores it with the recovery code;
- * a single-factor session and another user are refused; the database holds nothing readable; deleting
- * the user deletes the sync data.
+ * Scenario: a user created with the authSecret derived from the password (never the password itself)
+ * signs in without second factor (optional); a device creates the sync account with the recovery key
+ * sealed by the password; a second device joins with the password alone; a third one through a device
+ * request (same 6-digit code on both sides); another user sees nothing; the third device is revoked (key
+ * rotation, its sessions fall); the recovery code is renewed; 2FA turned on: aal1 refused, then a 2FA
+ * recovery code removes the factor; the database holds nothing readable; deleting the user deletes
+ * everything.
  */
 import { execFileSync } from 'node:child_process';
 import { webcrypto } from 'node:crypto';
@@ -14,6 +17,7 @@ import { hmac } from '@noble/hashes/hmac.js';
 import { sha1 } from '@noble/hashes/legacy.js';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { ApiResponse } from '@/features/sync/domain/api';
+import { derivePasswordKeys } from '@/features/sync/domain/crypto/passwordKeys';
 import { createSyncClient, DRAFT_PROTOCOL_ACK } from '@/features/sync/services/syncClient';
 import { memorySyncStore } from '@/features/sync/services/syncStore';
 import type { SyncTransport } from '@/features/sync/services/transport';
@@ -98,6 +102,18 @@ async function signedInUser(env: Record<string, string>, email: string, password
   return user;
 }
 
+const psql = (query: string) =>
+  execFileSync(
+    'docker',
+    ['exec', 'supabase_db_moni', 'psql', '-U', 'postgres', '-At', '-c', query],
+    {
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    },
+  );
+
+const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
 async function main() {
   const env = localStatus();
   const admin = createClient(env.API_URL, env.SERVICE_ROLE_KEY, {
@@ -105,30 +121,29 @@ async function main() {
   });
   const email = `e2e-${Date.now()}@moni.test`;
   const password = 'Fictif-2026-e2e';
-  const created = await admin.auth.admin.createUser({ email, password, email_confirm: true });
+  // What the app sends instead of the password (real scrypt cost).
+  const keys = await derivePasswordKeys(email, password);
+  const created = await admin.auth.admin.createUser({
+    email,
+    password: keys.authSecret,
+    email_confirm: true,
+  });
   if (created.error) throw created.error;
   const userId = created.data.user.id;
+  const raw = await createClient(env.API_URL, env.PUBLISHABLE_KEY ?? env.ANON_KEY, {
+    auth: { persistSession: false },
+  }).auth.signInWithPassword({ email, password });
+  check(raw.error?.code === 'invalid_credentials', 'Supabase never knew the password itself');
 
-  // Password only: aal1. The sync refuses it.
-  const alice = await signedInUser(env, email, password);
+  // Password only, no second factor: aal1 is enough (2FA is optional).
+  const alice = await signedInUser(env, email, keys.authSecret);
   const firstTry = await transport(env, alice)({ method: 'GET', path: '/v0/accounts/mine' });
-  check(firstTry.status === 401, 'a session without second factor is refused');
+  check(firstTry.status === 200, 'a session without second factor is accepted (2FA optional)');
 
-  // TOTP enrolment, then aal2.
-  const enrolled = await alice.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'e2e' });
-  if (enrolled.error) throw enrolled.error;
-  const verified = await alice.auth.mfa.challengeAndVerify({
-    factorId: enrolled.data.id,
-    code: totp(enrolled.data.totp.secret),
-  });
-  if (verified.error) throw verified.error;
-  const level = await alice.auth.mfa.getAuthenticatorAssuranceLevel();
-  check(level.data?.currentLevel === 'aal2', 'TOTP raises the session to aal2');
-
-  // First device creates the account and uploads a change.
+  // First device creates the account, the recovery key sealed by the password, and uploads a change.
   const phone = device(env, alice);
   const budget = fictitiousBudget(TODAY);
-  const { recoveryCode } = await phone.createAccount(budget);
+  const { recoveryCode } = await phone.createAccount(budget, { sealWith: keys.wrapKey });
   const changed = { ...budget, txs: [...budget.txs, fictitiousTx('e2e-1', 'Pain', 250, TODAY)] };
   const uploaded = await phone.sync(changed, TODAY);
   check(uploaded.uploaded && uploaded.version === 2, 'the first device uploads version 2');
@@ -137,74 +152,134 @@ async function main() {
   const bobEmail = `e2e-bob-${Date.now()}@moni.test`;
   const bobCreated = await admin.auth.admin.createUser({
     email: bobEmail,
-    password,
+    password: keys.authSecret,
     email_confirm: true,
   });
   if (bobCreated.error) throw bobCreated.error;
-  const bob = await signedInUser(env, bobEmail, password);
-  const bobFactor = await bob.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'e2e' });
-  if (bobFactor.error) throw bobFactor.error;
-  await bob.auth.mfa.challengeAndVerify({
-    factorId: bobFactor.data.id,
-    code: totp(bobFactor.data.totp.secret),
-  });
+  const bob = await signedInUser(env, bobEmail, keys.authSecret);
   const bobView = await transport(env, bob)({ method: 'GET', path: '/v0/accounts/mine' });
   check(
     bobView.status === 200 && (bobView.body as { accountId: unknown }).accountId === null,
     'another user does not see the account',
   );
+  check((await device(env, bob).joinWithPassword(keys.wrapKey)) === 'no-account', 'nor its seal');
 
-  // New phone: signs in again (password + TOTP), restores with the recovery code.
-  const again = await signedInUser(env, email, password);
-  await again.auth.mfa.challengeAndVerify({
-    factorId: enrolled.data.id,
-    code: totp(enrolled.data.totp.secret, Date.now() + 30_000),
-  });
+  // New phone: signs in with the password, joins on its own.
+  const again = await signedInUser(env, email, keys.authSecret);
   const newPhone = device(env, again);
-  await newPhone.restoreWithRecoveryCode(recoveryCode);
+  check((await newPhone.joinWithPassword(keys.wrapKey)) === 'joined', 'the password adds a device');
   const restored = await newPhone.sync(null, TODAY);
   check(
     JSON.stringify(restored.state) === JSON.stringify(changed),
-    'the recovery code restores the budget',
+    'the new device gets the budget',
   );
 
+  // Laptop: request approved from the phone, same code on both screens.
+  const laptopUser = await signedInUser(env, email, keys.authSecret);
+  const laptop = device(env, laptopUser);
+  await laptop.requestDevice();
+  await phone.deviceRequests();
+  const onLaptop = await laptop.checkDeviceRequest();
+  const [onPhone] = await phone.deviceRequests();
+  check(
+    onLaptop.state === 'confirm' && onPhone?.code === onLaptop.code,
+    'the same 6-digit code shows on both devices',
+  );
+  await phone.approveDeviceRequest(onPhone.id);
+  check((await laptop.checkDeviceRequest()).state === 'paired', 'the approved device joins');
+  check(
+    JSON.stringify((await laptop.sync(null, TODAY)).state) === JSON.stringify(changed),
+    'and gets the budget',
+  );
+
+  // Revocation: the laptop is removed, the key changes, its sessions fall.
+  const laptopId = ((await laptop.status()) as { deviceId: string }).deviceId;
+  await phone.revokeDevice(laptopId);
+  const afterRevoke = await phone.sync(
+    { ...changed, txs: [...changed.txs, fictitiousTx('e2e-2', 'Secret', 990, TODAY)] },
+    TODAY,
+  );
+  check(afterRevoke.uploaded, 'the budget is written again with the new key');
+  let refused = false;
+  try {
+    await laptop.sync(null, TODAY);
+  } catch (error) {
+    refused = (error as { code?: string }).code === 'revoked';
+  }
+  check(refused, 'the revoked device is refused');
+  check(
+    (await newPhone.sync(null, TODAY)).state.txs.some(t => t.id === 'e2e-2'),
+    'the remaining device reads the new epoch',
+  );
+
+  // New recovery code: the old one opens nothing any more; the password still adds devices.
+  const renewed = await phone.changeRecovery({ sealWith: keys.wrapKey });
+  await phone.sync(afterRevoke.state, TODAY);
+  let oldRefused = false;
+  try {
+    await device(env, await signedInUser(env, email, keys.authSecret)).restoreWithRecoveryCode(
+      recoveryCode,
+    );
+  } catch (error) {
+    oldRefused = (error as { code?: string }).code === 'wrong-recovery-code';
+  }
+  check(oldRefused && renewed.recoveryCode !== recoveryCode, 'the old recovery code is refused');
+  const fourth = device(env, await signedInUser(env, email, keys.authSecret));
+  check((await fourth.joinWithPassword(keys.wrapKey)) === 'joined', 'the new seal opens');
+
+  // 2FA turned on: aal1 refused once the cache expires; a 2FA recovery code removes the factor.
+  const enrolled = await alice.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'e2e' });
+  if (enrolled.error) throw enrolled.error;
+  const verified = await alice.auth.mfa.challengeAndVerify({
+    factorId: enrolled.data.id,
+    code: totp(enrolled.data.totp.secret),
+  });
+  if (verified.error) throw verified.error;
+  const codes = await transport(env, alice)({ method: 'POST', path: '/mfa/recovery-codes' });
+  const list = (codes.body as { codes?: string[] }).codes ?? [];
+  check(codes.status === 201 && list.length === 10, '10 recovery codes once 2FA is on');
+  await wait(11_000);
+  const single = await signedInUser(env, email, keys.authSecret);
+  const blocked = await transport(env, single)({ method: 'GET', path: '/v0/accounts/mine' });
+  check(blocked.status === 401, 'with 2FA on, a session without second factor is refused');
+  const recovered = await transport(
+    env,
+    single,
+  )({
+    method: 'POST',
+    path: '/mfa/recover',
+    body: { code: list[0].toLowerCase() },
+  });
+  check(recovered.status === 200, 'a 2FA recovery code removes the factor');
+  await single.auth.refreshSession();
+  const back = await transport(env, single)({ method: 'GET', path: '/v0/accounts/mine' });
+  check(back.status === 200, 'the user goes on without the phone');
+  const reused = await transport(
+    env,
+    single,
+  )({
+    method: 'POST',
+    path: '/mfa/recover',
+    body: { code: list[1] },
+  });
+  check(reused.status === 409, 'the other codes went with the factor');
+
   // Nothing readable on the server.
-  const dump = execFileSync(
-    'docker',
-    [
-      'exec',
-      `supabase_db_moni`,
-      'psql',
-      '-U',
-      'postgres',
-      '-At',
-      '-c',
-      "select encode(statement, 'escape') from sync.log_statements union all select encode(version, 'escape') from sync.versions union all select encode(wrap, 'escape') from sync.key_wraps",
-    ],
-    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+  const dump = psql(
+    "select encode(statement, 'escape') from sync.log_statements union all select encode(version, 'escape') from sync.versions union all select encode(wrap, 'escape') from sync.key_wraps union all select encode(recovery_seal, 'escape') from sync.accounts where recovery_seal is not null union all select encode(record, 'escape') from sync.device_requests",
   );
   check(dump.length > 0, 'the database holds the encrypted objects');
   check(
-    !dump.includes(FICTITIOUS_MARKER) && !dump.includes('Pain'),
+    !dump.includes(FICTITIOUS_MARKER) && !dump.includes('Pain') && !dump.includes('Secret'),
     'nothing readable in the database',
   );
+  check(!dump.includes(password), 'not even the password');
 
   // Deleting the user deletes the sync data.
   const deleted = await transport(env, again)({ method: 'POST', path: '/account/delete' });
   check(deleted.status === 200, 'the user deletes their account');
-  const left = execFileSync(
-    'docker',
-    [
-      'exec',
-      'supabase_db_moni',
-      'psql',
-      '-U',
-      'postgres',
-      '-At',
-      '-c',
-      `select count(*) from sync.accounts where user_id = '${userId}'`,
-    ],
-    { encoding: 'utf8' },
+  const left = psql(
+    `select (select count(*) from sync.accounts where user_id = '${userId}') + (select count(*) from sync.mfa_recovery_codes where user_id = '${userId}')`,
   ).trim();
   check(left === '0', 'the sync data is gone with the account');
   await admin.auth.admin.deleteUser(bobCreated.data.user.id);

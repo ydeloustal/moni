@@ -30,6 +30,7 @@ import {
 } from '../../src/features/sync/domain/api.ts';
 import { authMessage, CHALLENGE_LENGTH, verifyAuth } from '../../src/features/sync/domain/crypto/auth.ts';
 import { equalBytes } from '../../src/features/sync/domain/crypto/bytes.ts';
+import { decodeDeviceRecord } from '../../src/features/sync/domain/crypto/deviceKeys.ts';
 import {
   DeviceLogError,
   parseStatement,
@@ -44,8 +45,16 @@ import {
   RecipientKind,
   type ParsedKeyWrap,
 } from '../../src/features/sync/domain/crypto/keyWrap.ts';
+import {
+  deviceRequestCommitment,
+  REQUEST_NONCE_LENGTH,
+} from '../../src/features/sync/domain/crypto/deviceRequest.ts';
 import { PAIRING_CONFIRMATION_LENGTH } from '../../src/features/sync/domain/crypto/pairing.ts';
-import type { AccountSnapshot, SyncRepository } from './repository.ts';
+import { parseRecoverySeal } from '../../src/features/sync/domain/crypto/recoverySeal.ts';
+import type { AccountSnapshot, StoredDeviceRequest, SyncRepository } from './repository.ts';
+
+// Re-exported so that scripts/sync-edge-shared.mjs copies it next to the handler for the Edge Function.
+export { createAccountSecurity, type MfaAdmin, type RecoveryCodeStore } from './accountSecurity.ts';
 
 export interface SyncHandlerOptions {
   /** Signed by devices at login: a signature made for another server is useless here. */
@@ -60,6 +69,13 @@ export interface SyncHandlerOptions {
   versionsKept?: number;
   sessionMs?: number;
   challengeMs?: number;
+  /** How long a device request waits for an answer (default 10 min). */
+  deviceRequestMs?: number;
+  /**
+   * How long an approving device holds its reservation of a request (default 1 min): if it never finishes
+   * (function stopped), the request can be cancelled or approved again after that.
+   */
+  deviceRequestReservationMs?: number;
   /** Payment is out of scope: every account may upload unless told otherwise. */
   canUpload?: (accountId: string) => boolean | Promise<boolean>;
 }
@@ -125,6 +141,39 @@ function parseWrapOrThrow(bytes: Uint8Array): ParsedKeyWrap {
   }
 }
 
+/** Opaque to the server: only its structure and its account are checked. */
+function parseSealOrThrow(bytes: Uint8Array, accountId: string): Uint8Array {
+  try {
+    if (bytesToHex(parseRecoverySeal(bytes).accountId) !== accountId) {
+      throw bad('recovery seal for another account');
+    }
+    return bytes;
+  } catch (error) {
+    if (error instanceof SyncFormatError) throw bad('recovery seal');
+    throw error;
+  }
+}
+
+function decodeSeal(value: unknown, accountId: string): Uint8Array | null {
+  if (value === null) return null;
+  return parseSealOrThrow(decodeBinary(value, 'recovery seal', 1024), accountId);
+}
+
+/**
+ * First epoch whose recovery wraps are for the recovery key now in force: after a CHANGE_RECOVERY, the
+ * wraps of the earlier epochs belong to the old key (SYNC_PROTOCOLE § 9.3). Null while the rotation that
+ * must follow a recovery change is missing.
+ */
+function recoveryEpochSince(log: Uint8Array[]): number | null {
+  let since: number | null = 1;
+  for (const bytes of log) {
+    const { body } = parseStatement(bytes);
+    if (body.kind === 'change-recovery') since = null;
+    else if (body.kind === 'rotate-epoch' && since === null) since = body.epoch;
+  }
+  return since;
+}
+
 function parseVersionOrThrow(bytes: Uint8Array) {
   try {
     return parseVersion(bytes);
@@ -139,6 +188,9 @@ export function createSyncHandler(options: SyncHandlerOptions) {
   const versionsKept = Math.max(1, options.versionsKept ?? 10);
   const sessionMs = options.sessionMs ?? 15 * 60 * 1000;
   const challengeMs = options.challengeMs ?? 60 * 1000;
+  const deviceRequestMs = options.deviceRequestMs ?? 10 * 60 * 1000;
+  const reservationMs = options.deviceRequestReservationMs ?? 60 * 1000;
+  const MAX_OPEN_REQUESTS = 3;
   const canUpload = options.canUpload ?? (() => true);
 
   const isActive = (state: DeviceLogState, deviceId: string) =>
@@ -234,6 +286,7 @@ export function createSyncHandler(options: SyncHandlerOptions) {
       throw bad('version 1');
     }
 
+    const recoverySeal = body.recoverySeal === undefined ? null : decodeSeal(body.recoverySeal, id);
     const account: AccountSnapshot = {
       id,
       userId,
@@ -241,6 +294,7 @@ export function createSyncHandler(options: SyncHandlerOptions) {
       wraps: [wrapBytes],
       confirmations: new Map(),
       head: { number: 1, hash: version.hash },
+      recoverySeal,
     };
     const result = await repo.createAccount({
       account,
@@ -260,12 +314,24 @@ export function createSyncHandler(options: SyncHandlerOptions) {
     if (!userId) throw new HttpError(403, 'forbidden', 'needs a signed-in user');
     const accountId = await repo.accountIdForUser(userId);
     const account = accountId ? await load(accountId, userId) : null;
-    if (!account) return ok({ accountId: null, logHead: null, statements: [] });
+    if (!account) {
+      return ok({ accountId: null, logHead: null, statements: [], recoverySeal: null });
+    }
     return ok({
       accountId: account.id,
       logHead: logHeadOf(account.logState),
       statements: account.log.map(encodeBinary),
+      recoverySeal: account.recoverySeal ? encodeBinary(account.recoverySeal) : null,
     });
+  }
+
+  /** The signed-in user's account, or 404. */
+  async function ownAccount(userId: string | null): Promise<LoadedAccount> {
+    if (!userId) throw new HttpError(403, 'forbidden', 'needs a signed-in user');
+    const accountId = await repo.accountIdForUser(userId);
+    const account = accountId ? await load(accountId, userId) : null;
+    if (!account) throw notFound();
+    return account;
   }
 
   async function challenge(body: Record<string, unknown>, userId: string | null) {
@@ -334,8 +400,10 @@ export function createSyncHandler(options: SyncHandlerOptions) {
     );
     if (statements.length === 0) throw bad('no statement');
     const added: string[] = [];
+    let changesRecovery = false;
     for (const bytes of statements) {
       const statement = parseStatement(bytes);
+      if (statement.body.kind === 'change-recovery') changesRecovery = true;
       // Recovery-signed statements go through POST /v0/recovery only.
       if (
         statement.signer.kind !== 'device' ||
@@ -372,15 +440,211 @@ export function createSyncHandler(options: SyncHandlerOptions) {
       confirmations.set(target, confirmation);
     }
 
-    const written = await repo.appendLog(account.id, head.seq, {
-      statements,
-      wraps,
-      confirmations,
-      newDevices: added,
-      logState,
-    });
+    // The seal holds the recovery key: it changes with it, and only with it.
+    let recoverySeal: Uint8Array | null | undefined;
+    if (changesRecovery) recoverySeal = decodeSeal(body.recoverySeal ?? null, account.id);
+    else if (body.recoverySeal !== undefined) throw bad('recovery seal without recovery change');
+
+    let request: StoredDeviceRequest | null = null;
+    if (body.deviceRequest !== undefined) {
+      request = await openRequest(body.deviceRequest, account.id);
+      // Cancelled or declined meanwhile: like an expired request.
+      if (request.status !== 'pending') throw notFound();
+      if (
+        request.approver?.deviceId !== deviceId ||
+        !request.requesterNonce ||
+        !added.includes(request.deviceId)
+      ) {
+        throw bad('these statements do not approve this device request');
+      }
+    }
+
+    // The request is reserved first ('approving', conditional write): a cancellation can no longer slip in
+    // between this check and the append. The reservation lapses after `reservationMs` if this call never
+    // finishes; it is put back to 'pending' only when the append was certainly not committed.
+    let reserved: StoredDeviceRequest | null = null;
+    if (request) {
+      reserved = { ...request, status: 'approving', reservedAt: options.now() };
+      if (!(await cas(reserved, request))) throw notFound();
+    }
+    const change = { statements, wraps, confirmations, newDevices: added, logState, recoverySeal };
+    let written: boolean;
+    try {
+      written = await repo.appendLog(account.id, head.seq, change);
+    } catch (error) {
+      // An error after the commit (connection lost while answering): the log tells.
+      written = await committed(account.id, head.seq, statements[0]).catch(() => false);
+      if (!written) {
+        if (request && reserved)
+          await repo.updateDeviceRequest(request, reserved).catch(() => false);
+        throw error;
+      }
+    }
+    if (request && reserved) {
+      await repo.updateDeviceRequest(
+        written ? { ...request, status: 'approved', reservedAt: null } : request,
+        reserved,
+      );
+    }
     if (!written) throw moved();
     return ok({ logHead: logHeadOf(logState) });
+  }
+
+  /* ---------- device requests (SYNC_PROTOCOLE § 16) ---------- */
+
+  const requestView = (r: StoredDeviceRequest) => ({
+    id: r.id,
+    accountId: r.accountId,
+    record: encodeBinary(r.record),
+    commitment: encodeBinary(r.commitment),
+    status: r.status,
+    approver: r.approver
+      ? { deviceId: r.approver.deviceId, nonce: encodeBinary(r.approver.nonce) }
+      : null,
+    requesterNonce: r.requesterNonce ? encodeBinary(r.requesterNonce) : null,
+    createdAt: r.createdAt,
+    expiresAt: r.expiresAt,
+  });
+
+  /** Another answer changed the request at the same moment (compare-and-set lost). */
+  const changed = () => new HttpError(409, 'conflict', 'request changed');
+
+  /** The stored version of each request as seen (`live`), the one a conditional write must match. */
+  const storedOf = new WeakMap<StoredDeviceRequest, StoredDeviceRequest>();
+
+  /** A request as it stands now: a lapsed reservation ('approving' for too long) is 'pending' again. */
+  function live(stored: StoredDeviceRequest): StoredDeviceRequest {
+    if (stored.status !== 'approving' || (stored.reservedAt ?? 0) + reservationMs > options.now()) {
+      return stored;
+    }
+    const settled = { ...stored, status: 'pending' as const, reservedAt: null };
+    storedOf.set(settled, stored);
+    return settled;
+  }
+
+  /** Conditional write of `next` over the stored version `current` was read from. */
+  const cas = (next: StoredDeviceRequest, current: StoredDeviceRequest) =>
+    repo.updateDeviceRequest(next, storedOf.get(current) ?? current);
+
+  /** True when the log holds `statement` right after `headSeq` (the append was committed). */
+  async function committed(accountId: string, headSeq: number, statement: Uint8Array) {
+    const after = await repo.getAccount(accountId);
+    const next = after?.log[headSeq + 1];
+    return !!next && equalBytes(next, statement);
+  }
+
+  /** A live request of this account; expired, unknown or another account's: 404. */
+  async function openRequest(value: unknown, accountId: string): Promise<StoredDeviceRequest> {
+    const id = encodeId(decodeId(value, 'request id'));
+    const request = await repo.getDeviceRequest(id);
+    if (!request || request.accountId !== accountId || request.expiresAt <= options.now()) {
+      throw notFound();
+    }
+    return live(request);
+  }
+
+  async function createDeviceRequest(body: Record<string, unknown>, userId: string | null) {
+    const account = await ownAccount(userId);
+    const recordBytes = decodeBinary(body.record, 'device record', 512);
+    let record;
+    try {
+      record = decodeDeviceRecord(recordBytes);
+    } catch (error) {
+      if (error instanceof SyncFormatError) throw bad('device record');
+      throw error;
+    }
+    const commitment = decodeBinary(body.commitment, 'commitment', 64);
+    if (commitment.length !== 32) throw bad('commitment');
+    const deviceId = encodeId(record.deviceId);
+    if ((await repo.accountIdForDevice(deviceId)) !== null) {
+      throw new HttpError(409, 'conflict', 'device exists');
+    }
+    const now = options.now();
+    const open = (await repo.listDeviceRequests(account.id))
+      .map(live)
+      .filter(r => r.status === 'pending' && r.expiresAt > now);
+    if (open.length >= MAX_OPEN_REQUESTS) {
+      throw new HttpError(409, 'conflict', 'too many open device requests');
+    }
+    const request: StoredDeviceRequest = {
+      id: encodeId(options.random(16)),
+      accountId: account.id,
+      deviceId,
+      record: recordBytes,
+      commitment,
+      status: 'pending',
+      approver: null,
+      requesterNonce: null,
+      reservedAt: null,
+      createdAt: now,
+      expiresAt: now + deviceRequestMs,
+    };
+    await repo.saveDeviceRequest(request);
+    return ok(requestView(request), 201);
+  }
+
+  async function requesterAction(
+    id: string,
+    action: string | undefined,
+    body: Record<string, unknown>,
+    userId: string | null,
+  ) {
+    const account = await ownAccount(userId);
+    const request = await openRequest(id, account.id);
+    if (action === undefined) return ok(requestView(request));
+    if (action === 'cancel') {
+      // The new device gives up: the request closes for every device of the account.
+      if (request.status !== 'pending') throw new HttpError(409, 'conflict', 'request closed');
+      const cancelled = { ...request, status: 'declined' as const };
+      if (!(await cas(cancelled, request))) throw changed();
+      return ok(requestView(cancelled));
+    }
+    if (action !== 'reveal') throw notFound();
+    const nonce = decodeBinary(body.nonce, 'nonce', 64);
+    if (nonce.length !== REQUEST_NONCE_LENGTH) throw bad('nonce');
+    // Commit-then-reveal: the nonce is revealed only once the approver's nonce is fixed.
+    if (request.status !== 'pending' || !request.approver || request.requesterNonce) {
+      throw new HttpError(409, 'conflict', 'not waiting for the nonce');
+    }
+    if (!equalBytes(deviceRequestCommitment(nonce), request.commitment)) {
+      throw bad('nonce does not match the commitment');
+    }
+    const revealed = { ...request, requesterNonce: nonce };
+    if (!(await cas(revealed, request))) throw changed();
+    return ok(requestView(revealed));
+  }
+
+  async function approverAction(
+    account: LoadedAccount,
+    deviceId: string,
+    id: string,
+    action: string | undefined,
+    body: Record<string, unknown>,
+  ) {
+    const request = await openRequest(id, account.id);
+    if (request.status !== 'pending') throw new HttpError(409, 'conflict', 'request closed');
+    if (action === 'answer') {
+      const nonce = decodeBinary(body.nonce, 'nonce', 64);
+      if (nonce.length !== REQUEST_NONCE_LENGTH) throw bad('nonce');
+      if (request.approver) throw new HttpError(409, 'conflict', 'already answered');
+      const answered = { ...request, approver: { deviceId, nonce } };
+      if (!(await cas(answered, request))) throw changed();
+      return ok(requestView(answered));
+    }
+    if (action === 'decline') {
+      const declined = { ...request, status: 'declined' as const };
+      if (!(await cas(declined, request))) throw changed();
+      return ok(requestView(declined));
+    }
+    throw notFound();
+  }
+
+  async function putRecoverySeal(account: LoadedAccount, body: Record<string, unknown>) {
+    if (account.logState.rotationPending) {
+      throw new HttpError(409, 'conflict', 'recovery change in progress');
+    }
+    await repo.setRecoverySeal(account.id, decodeSeal(body.seal, account.id));
+    return ok({ saved: true });
   }
 
   /**
@@ -434,8 +698,15 @@ export function createSyncHandler(options: SyncHandlerOptions) {
       logState,
     });
     if (!written) throw moved();
+    // Only the wraps made for the recovery key in force: the older ones belong to a replaced code.
+    const since = recoveryEpochSince(account.log);
     const recoveryWraps = account.parsedWraps
-      .filter(w => w.parsed.header.recipientKind === RecipientKind.Recovery)
+      .filter(
+        w =>
+          w.parsed.header.recipientKind === RecipientKind.Recovery &&
+          since !== null &&
+          w.parsed.header.epoch >= since,
+      )
       .map(w => encodeBinary(w.bytes));
     return ok({ accountId: account.id, logHead: logHeadOf(logState), recoveryWraps }, 201);
   }
@@ -492,8 +763,30 @@ export function createSyncHandler(options: SyncHandlerOptions) {
     if (key === `POST ${ROUTES.challenge}`) return challenge(body, userId);
     if (key === `POST ${ROUTES.session}`) return session(body, userId);
     if (key === `POST ${ROUTES.recovery}`) return recover(body, userId);
+    if (key === `POST ${ROUTES.deviceRequests}`) return createDeviceRequest(body, userId);
+    const requestMatch = url.pathname.match(
+      new RegExp(`^${ROUTES.deviceRequests}/([^/]+)(?:/([a-z]+))?$`),
+    );
+    if (
+      requestMatch &&
+      (request.method === 'GET' || requestMatch[2] === 'reveal' || requestMatch[2] === 'cancel')
+    ) {
+      if (request.method === 'GET' && requestMatch[2] !== undefined) throw notFound();
+      return requesterAction(requestMatch[1], requestMatch[2], body, userId);
+    }
 
     const { account, deviceId } = await authenticate(request, userId);
+    if (key === `GET ${ROUTES.deviceRequests}`) {
+      const now = options.now();
+      const open = (await repo.listDeviceRequests(account.id))
+        .map(live)
+        .filter(r => r.status === 'pending' && r.expiresAt > now);
+      return ok({ requests: open.map(requestView) });
+    }
+    if (requestMatch && request.method === 'POST') {
+      return approverAction(account, deviceId, requestMatch[1], requestMatch[2], body);
+    }
+    if (key === `POST ${ROUTES.recoverySeal}`) return putRecoverySeal(account, body);
     if (key === `GET ${ROUTES.log}`) return getLog(account, url.searchParams);
     if (key === `POST ${ROUTES.log}`) return appendLog(account, deviceId, body);
     if (key === `GET ${ROUTES.wraps}`) {

@@ -1,6 +1,7 @@
 # Moni Sync : protocole cryptographique, format 1 (brouillon)
 
-_Rédigé le 10 décembre 2026. Statut : **brouillon non figé**. Ce document, le code de
+_Rédigé le 10 décembre 2026, complété le 14 décembre 2026 (§ 9.3 à 9.5 côté client, § 15 et § 16). Statut :
+**brouillon non figé**. Ce document, le code de
 `src/features/sync/domain/crypto/` et ses vecteurs de test peuvent encore changer. **Aucune mise en service avant
 la relecture d'un spécialiste en cryptographie** (§ 14). Rien n'est branché au réseau ni au stockage._
 
@@ -98,12 +99,12 @@ tard, ce seront des clés Web Crypto non exportables.
 
 Chaque objet binaire commence par le même préfixe de 7 octets :
 
-| Champ            | Taille | Valeur                                                                                          |
-| ---------------- | ------ | ----------------------------------------------------------------------------------------------- |
-| `magic`          | 4      | `MNSY` (`4d 4e 53 59`)                                                                          |
-| `format_version` | 1      | `1`                                                                                             |
-| `object_type`    | 1      | `1` version de données, `2` déclaration d'appareil, `3` enveloppe de clé, `4` offre d'appairage |
-| `suite`          | 1      | `1` (§ 2)                                                                                       |
+| Champ            | Taille | Valeur                                                                                            |
+| ---------------- | ------ | ------------------------------------------------------------------------------------------------- |
+| `magic`          | 4      | `MNSY` (`4d 4e 53 59`)                                                                            |
+| `format_version` | 1      | `1`                                                                                               |
+| `object_type`    | 1      | `1` version, `2` déclaration, `3` enveloppe de clé, `4` offre d'appairage, `5` clé scellée (§ 15) |
+| `suite`          | 1      | `1` (§ 2)                                                                                         |
 
 **Règles** :
 
@@ -145,11 +146,13 @@ Leurs clés publiques sont inscrites dans le journal des appareils (§ 7). Le se
 la clé publique de signature de secours. Il n'a donc jamais besoin de `account_id` pour une récupération, ni d'une
 valeur qu'on pourrait deviner.
 
-**[R]** `RK` n'est **jamais enregistrée** :
+**[R]** `RK` n'est **jamais enregistrée en clair** :
 
 - ni sur le serveur, ni sur les appareils ;
 - elle est montrée une fois à la création, puis à chaque renouvellement (§ 9.3) ;
 - l'appareil l'efface de la mémoire aussitôt que possible. **[H]** JavaScript ne garantit pas cet effacement.
+- **Exception (14/12/2026)** : pour un compte e-mail + mot de passe, le serveur garde `RK` **chiffrée par une
+  clé dérivée du mot de passe** (§ 15). Il ne peut pas l'ouvrir ; un nouvel appareil de l'utilisateur, oui.
 
 ## 6. Version de données (type 1)
 
@@ -345,13 +348,26 @@ Moni Web suivra le même parcours le jour venu : le navigateur affiche le QR et 
 4. N ouvre l'enveloppe de secours de l'époque courante et vérifie son engagement. Si des appareils ont été
    retirés, N **ouvre une nouvelle époque** (§ 9.5).
 
-Sans appareil ni code, les données du serveur sont irrécupérables, par conception.
+Sans appareil ni code (ni mot de passe, § 15), les données du serveur sont irrécupérables, par conception.
+
+**État du code (14/12/2026)** :
+
+- **[C]** Route `POST /v0/recovery` (utilisateur connecté, son propre compte) ; le client
+  (`joinWithRecoveryKey`) signe `RECOVERY_ADD_DEVICE` et ouvre l'enveloppe de secours de l'époque courante.
+- **[C]** Le serveur ne renvoie que les enveloppes de secours **de la clé en vigueur** : celles des époques
+  antérieures au dernier `CHANGE_RECOVERY` sont écartées (l'ancien code n'ouvre plus rien de ce qu'il sert).
+  Le client ignore une enveloppe d'une époque passée qu'il ne sait pas ouvrir, pas celle de l'époque courante.
+- **Non fait** : le délai et l'alerte du point 3. Ils restent une limite (docs/SECURITE.md). Atténuation : le
+  nouvel appareil apparaît dans la liste des appareils, marqué « ajouté avec le mot de passe ou le code de
+  secours », et peut être retiré.
 
 **Renouveler le code de secours**, depuis un appareil actif :
 
 1. Tirer une nouvelle `RK` et en dériver les nouvelles clés de secours.
 2. Signer `CHANGE_RECOVERY`, puis faire une rotation (§ 9.5). L'enveloppe de secours n'existe que pour la
-   nouvelle époque.
+   nouvelle époque. **[C]** Les deux déclarations, les enveloppes et le nouveau bloc scellé (§ 15) partent
+   dans **un seul** ajout au journal : le serveur remplace le bloc en même temps (il le supprime si l'ajout
+   n'en contient pas), jamais sans changement de clé de secours.
 3. **[R]** Le serveur efface les enveloppes de secours des époques précédentes : l'ancien code n'ouvre alors plus
    rien de ce que garde le serveur.
 
@@ -361,6 +377,17 @@ Depuis un appareil actif, ou avec le code de secours : `REVOKE_DEVICE(X)`, puis 
 
 - Le serveur refuse X dès que la déclaration est enregistrée.
 - **Limite** : X garde ce qu'il avait déjà lu, et les clés des époques passées.
+
+**[C] Codé le 14/12/2026** (`syncClient.revokeDevice`) : `REVOKE_DEVICE(X)` et `ROTATE_EPOCH` sont signés et
+envoyés **dans le même ajout** (pas d'état intermédiaire), avec les enveloppes de la nouvelle clé pour les seuls
+appareils restants et pour la clé de secours. La synchronisation suivante, lancée aussitôt par l'app, réécrit
+le budget dans la nouvelle époque. Testé : X est refusé (`revoked`), ses sessions tombent, aucune enveloppe de
+la nouvelle époque ne lui est destinée, et sa clé d'époque 1 n'ouvre pas la version suivante.
+
+**Départ volontaire** (déconnexion, `leave`) : l'appareil signe son propre `REVOKE_DEVICE`, puis oublie ses clés.
+Retiré, il ne peut plus signer la rotation : **le premier appareil actif qui se synchronise la termine**
+(`completeRotation`), y compris un appareil ajouté ensuite par la clé de secours (`RECOVERY_ADD_DEVICE` reste
+admis pendant une rotation en attente, § 7.3).
 
 ### 9.5 Rotation de la clé de données
 
@@ -372,6 +399,11 @@ L'appareil qui fait la rotation :
 3. Chiffre à nouveau l'état courant dans une nouvelle version de l'époque `e + 1`.
 4. Envoie le tout en une seule opération. Le serveur l'accepte seulement si la tête du journal n'a pas bougé :
    sinon, l'appareil recommence après relecture.
+
+**[C] Côté client** (`rotate`) : l'ajout est refusé (409) si le journal a bougé ; le client relit et
+recommence (3 essais). La nouvelle version n'est pas dans le même envoi : la synchronisation suivante réécrit
+la tête dès qu'elle est dans une époque plus ancienne que l'époque courante. Entre les deux, les appareils
+lisent la tête avec l'ancienne clé, qu'ils ont déjà.
 
 **Déclencheurs** :
 
@@ -414,27 +446,32 @@ appareils et soumis au délai.
   - les numéros d'époque et de version ;
   - les tailles et les heures d'envoi ;
   - les adresses IP.
+- **Il voit aussi (14/12/2026)** : le bloc scellé de la clé de secours (§ 15, opaque), les demandes d'appareil
+  (fiches publiques, nonces, état, § 16), et les empreintes SHA-256 des codes de récupération 2FA.
 - **Il ne voit pas** : le contenu des budgets, les clés de données, la clé de secours ni les clés secrètes des
-  appareils.
+  appareils, **ni le mot de passe** (il reçoit `authSecret`, § 15).
 
 ## 12. Correspondance avec le code
 
 Tout est dans `src/features/sync/domain/crypto/`. C'est du code pur : sans réseau, sans stockage, sans horloge,
 et sans aléa propre.
 
-| Fichier           | Rôle                                                             |
-| ----------------- | ---------------------------------------------------------------- |
-| `bytes.ts`        | Lecture et écriture binaires strictes                            |
-| `format.ts`       | Préfixe commun, constantes, étiquettes                           |
-| `primitives.ts`   | AES-256-GCM, HKDF, SHA-256, ECDSA et ECDH P-256 (sur `@noble/*`) |
-| `hpke.ts`         | HPKE mode base, un seul message (RFC 9180)                       |
-| `recoveryCode.ts` | Code de secours, clés de secours                                 |
-| `deviceKeys.ts`   | Paires d'appareil, fiche, offre d'appairage                      |
-| `envelope.ts`     | Versions de données (§ 6)                                        |
-| `keyWrap.ts`      | Enveloppes de clé et engagement (§ 8)                            |
-| `deviceLog.ts`    | Déclarations, rejeu du journal, anti-retour en arrière (§ 7)     |
-| `pairing.ts`      | Confirmation d'appairage (§ 9.2)                                 |
-| `auth.ts`         | Message signé de connexion (§ 10)                                |
+| Fichier            | Rôle                                                             |
+| ------------------ | ---------------------------------------------------------------- |
+| `bytes.ts`         | Lecture et écriture binaires strictes                            |
+| `format.ts`        | Préfixe commun, constantes, étiquettes                           |
+| `primitives.ts`    | AES-256-GCM, HKDF, SHA-256, ECDSA et ECDH P-256 (sur `@noble/*`) |
+| `hpke.ts`          | HPKE mode base, un seul message (RFC 9180)                       |
+| `recoveryCode.ts`  | Code de secours, clés de secours                                 |
+| `deviceKeys.ts`    | Paires d'appareil, fiche, offre d'appairage                      |
+| `envelope.ts`      | Versions de données (§ 6)                                        |
+| `keyWrap.ts`       | Enveloppes de clé et engagement (§ 8)                            |
+| `deviceLog.ts`     | Déclarations, rejeu du journal, anti-retour en arrière (§ 7)     |
+| `pairing.ts`       | Confirmation d'appairage (§ 9.2)                                 |
+| `auth.ts`          | Message signé de connexion (§ 10)                                |
+| `passwordKeys.ts`  | `authSecret` et `wrapKey` dérivés du mot de passe (§ 15)         |
+| `recoverySeal.ts`  | Clé de secours scellée par le mot de passe (§ 15)                |
+| `deviceRequest.ts` | Engagement et code à 6 chiffres des demandes d'appareil (§ 16)   |
 
 ## 13. Vecteurs et tests
 
@@ -476,5 +513,126 @@ Je ne peux pas faire réaliser cette relecture moi-même. Le choix du spécialis
 12. Confirmation d'appairage par un secret passé dans le QR (§ 9.2) : suffisante contre un serveur qui invente un
     compte ? Faut-il en plus un code court à comparer à l'écran ?
 
+13. Scellement de `RK` par le mot de passe (§ 15) : paramètres scrypt (N = 2^15, r = 8, p = 1) suffisants
+    pour un bloc que tout détenteur de la session Supabase peut télécharger ? Sel = e-mail normalisé + étiquette.
+14. Code à 6 chiffres des demandes d'appareil (§ 16) : engagement puis révélation suffisants ? 20 bits
+    contre un serveur actif qui n'a qu'un essai par demande.
+15. `authSecret` envoyé au serveur : la séparation par HKDF de `authSecret` et `wrapKey` suffit-elle à ce que
+    Supabase (ou une fuite de sa base) n'apprenne rien de `wrapKey` sans attaque par dictionnaire sur scrypt ?
+
 **Condition de gel** : le rapport est traité, les vecteurs sont régénérés, et ce document passe du statut
 « brouillon » au statut « figé ».
+
+## 15. Clé de secours scellée par le mot de passe (comptes e-mail, 14/12/2026)
+
+But : qu'un nouvel appareil d'un compte e-mail + mot de passe rejoigne la synchronisation **sans QR ni code de
+secours**, sans que le serveur puisse lire quoi que ce soit. Même famille que Bitwarden ou 1Password ; aucune
+construction nouvelle : scrypt (RFC 7914), HKDF-SHA-256 (RFC 5869), AES-256-GCM.
+
+### 15.1 Dérivation (`passwordKeys.ts`)
+
+```
+sel    = "MNSY/1/password-salt" ‖ 0x00 ‖ UTF-8(e-mail en minuscules, sans espaces autour)
+maître = scrypt(UTF-8(NFC(mot de passe)), sel, N = 2^15, r = 8, p = 1, 32 octets)
+authSecret = "Mn1-" ‖ base64url(HKDF(maître, sel vide, "MNSY/1/auth-secret", 32))
+wrapKey    = HKDF(maître, sel vide, "MNSY/1/recovery-wrap-key", 32)
+```
+
+- `authSecret` est envoyé à Supabase Auth **à la place du mot de passe** (inscription, connexion, changement).
+  Le préfixe `Mn1-` garantit une majuscule, une minuscule et un chiffre : les règles du projet (10 caractères,
+  minuscules, majuscules, chiffres) sont toujours satisfaites (47 caractères, sous la limite de 72 de bcrypt).
+  Conséquence : Supabase ne voit plus le mot de passe, et ne peut donc plus vérifier sa force ni le comparer
+  aux fuites connues. **L'app vérifie la force sur l'appareil** (`strongEnough`).
+- `wrapKey` ne quitte jamais l'appareil. Elle est gardée **en mémoire seulement** entre la connexion et le
+  moment où l'appareil a rejoint la synchronisation (`passwordSession.ts`).
+- **Paramètres** : 32 Mio de mémoire. Mesuré le 14/12/2026 (`@noble/hashes` 2.4.0) : 118 ms sous Node 24
+  (V8 avec JIT), 7,4 s sous Node `--jitless` (interpréteur pur, borne haute pessimiste pour Hermes, qui n'a pas
+  de JIT mais un interpréteur plus rapide). La dérivation n'a lieu qu'à la connexion ou au changement de mot
+  de passe, en asynchrone (`scryptAsync`, l'interface reste fluide). L'OWASP recommande au moins N = 2^17
+  (128 Mio) : trop lent et trop gourmand pour un téléphone d'entrée de gamme sans JIT. **À mesurer sur un
+  appareil réel avant le gel** ; une version 2 des paramètres se ferait par un nouveau numéro de bloc et une
+  connexion « essai v2, sinon v1 ».
+- Le sel contient l'e-mail : changer d'adresse imposerait de tout re-dériver. L'app ne propose pas de changer
+  d'adresse.
+
+### 15.2 Bloc scellé (`recoverySeal.ts`, type 5, 84 octets)
+
+| Champ          | Taille | Contenu                                                                           |
+| -------------- | ------ | --------------------------------------------------------------------------------- |
+| préfixe        | 7      | `object_type = 5`                                                                 |
+| `account_id`   | 16     |                                                                                   |
+| `seal_version` | 1      | `1` = paramètres du § 15.1                                                        |
+| `nonce`        | 12     | Aléatoire (générateur du système), nouveau à chaque scellement                    |
+| `ciphertext`   | 48     | AES-256-GCM(`wrapKey`, `nonce`, données associées = les 24 premiers octets, `RK`) |
+
+Le serveur vérifie seulement la structure et que `account_id` est celui du compte. Il le range dans
+`sync.accounts.recovery_seal` et le rend au propriétaire (`GET /v0/accounts/mine`, champ `recoverySeal`).
+
+### 15.3 Parcours
+
+- **Premier appareil** : `createAccount(budget, { sealWith: wrapKey })` envoie le bloc avec la genèse.
+- **Nouvel appareil** (`joinWithPassword`) : connexion → bloc → `RK` déchiffrée en mémoire → les clés de secours
+  dérivées doivent être **celles du journal signé** (sinon : bloc périmé) → parcours du § 9.3
+  (`RECOVERY_ADD_DEVICE` signé par la clé de secours) → synchronisation. Aucune action de l'utilisateur.
+- **Changement de mot de passe, connecté** (`resealRecovery`) : le mot de passe actuel est vérifié, l'ancienne
+  `wrapKey` ouvre le bloc, la nouvelle le scelle à nouveau (`POST /v0/recovery-seal`, session d'appareil). Le
+  code de secours ne change pas.
+- **Mot de passe oublié** : le bloc ne s'ouvre plus. Un appareil déjà lié, dès qu'il connaît le nouveau mot
+  de passe, **remplace la clé de secours** (`ensureRecoverySeal` → `CHANGE_RECOVERY` + rotation + nouveau bloc)
+  et montre le **nouveau code de secours** une fois. Sans appareil lié : le code de secours (le bloc est alors
+  refait avec la même `RK`), ou une demande approuvée par un autre appareil (§ 16) suivie du remplacement.
+- **Comptes existants** (bêta d'avant le 15/12/2026, mot de passe brut chez Supabase) : **aucun repli** vers le
+  mot de passe brut, qui ne quitte jamais l'appareil (un serveur hostile répondant « identifiants invalides »
+  l'obtiendrait, et avec lui le bloc scellé). Ces comptes passent par « Mot de passe oublié » (code par
+  e-mail, nouveau mot de passe → `authSecret`). Un appareil déjà lié sans bloc fait le remplacement de la clé
+  de secours, puis scelle (`ensureRecoverySeal`).
+
+### 15.4 Ce que cela change pour la sécurité
+
+Le bloc ne vaut que ce que vaut le mot de passe : quiconque obtient la session Supabase de l'utilisateur (ou
+la base du serveur) peut le télécharger et tester des mots de passe hors ligne, au coût d'un scrypt par essai.
+C'est le compromis de tous les gestionnaires de mots de passe ; il est détaillé dans `docs/SECURITE.md`. Le
+journal signé reste la seule source de vérité : un appareil ajouté ainsi y apparaît (« ajouté avec le mot de
+passe ou le code de secours ») et peut être retiré.
+
+## 16. Demande d'appareil approuvée par un autre appareil (14/12/2026)
+
+Pour les comptes Google (pas de mot de passe) et quand le bloc du § 15 ne s'ouvre plus. Le QR du § 9.2 reste
+disponible en option avancée.
+
+1. Le nouvel appareil N crée ses paires et un nonce `nN` (32 octets). Il envoie sa fiche et l'engagement
+   `SHA-256("MNSY/1/device-request-commit" ‖ nN)` (`POST /v0/device-requests`, utilisateur connecté). Valable
+   10 minutes, 3 demandes ouvertes au plus par compte.
+2. Un appareil A du compte voit la demande à sa synchronisation (`GET /v0/device-requests`) et répond aussitôt
+   avec son propre nonce `nA` (`answer`). **A garde en mémoire la fiche qu'il a vue et son nonce** : il ne les
+   reprend jamais du serveur.
+3. N reçoit la réponse, garde la **première** (compte, identifiant de A, `nA`) dans son stockage, puis révèle
+   `nN` (`reveal`). Le serveur et A vérifient `nN` contre l'engagement.
+4. Les deux écrans affichent le même code :
+   `6 chiffres = (32 premiers bits de SHA-256("MNSY/1/device-request-code" ‖ fiche de N ‖ account_id ‖ id de A ‖ nN ‖ nA)) mod 10^6`.
+5. L'utilisateur compare et autorise sur A : `ADD_DEVICE(N)` + enveloppe, avec l'identifiant de la demande.
+6. N se connecte (§ 10) et vérifie : le compte annoncé est celui du code, sa fiche y est ajoutée **par A**
+   (signataire de la déclaration), l'enveloppe s'ouvre et correspond à l'engagement de l'époque. Si la demande
+   a expiré entre-temps (404), N fait la même vérification dans le journal : ajouté, il garde ses clés (pas
+   d'appareil fantôme) ; sinon il les oublie.
+7. N peut abandonner (`cancel`, utilisateur connecté) : la demande est close pour tous les appareils, mais
+   seulement tant qu'elle est `pending`.
+8. Approbation sans course possible avec l'abandon : à l'étape 5, le serveur **réserve** d'abord la demande
+   (`pending` → `approving`, écriture conditionnelle), puis ajoute la déclaration au journal, puis passe la
+   demande à `approved`. La réservation tombe au bout d'une minute si l'appel ne se termine pas (fonction
+   arrêtée) : la demande redevient annulable et approuvable. Si l'ajout échoue, la demande ne revient à
+   `pending` que si le journal ne contient pas la déclaration (une erreur après validation vaut succès). Un `cancel` reçu pendant `approving` ou après `approved` est refusé (409) : N vérifie alors le
+   journal et termine son ajout (ou attend qu'il soit fini) au lieu d'oublier ses clés. Chaque réponse
+   (`answer`, `reveal`, `decline`, `cancel`, réservation, approbation) est une écriture conditionnelle sur
+   l'état attendu de la demande : de deux réponses simultanées, une seule est retenue, l'autre reçoit 409 (ou
+   404 pour une approbation d'une demande close). Limite : un abandon envoyé hors ligne reste local ; une
+   approbation faite ensuite laisse l'appareil dans la liste, d'où il peut être retiré.
+
+**Pourquoi l'engagement** : sans lui, un serveur malhonnête qui choisirait ses valeurs après avoir vu celles de
+l'autre côté pourrait essayer un million de fiches jusqu'à obtenir le même code. Avec l'engagement, chaque
+camp a fixé sa part avant de connaître l'autre : le serveur n'a **qu'une chance sur un million** par demande,
+qu'il substitue la fiche de N ou qu'il envoie N dans un compte à lui. Testé : fiche substituée → codes
+différents ; nonce de A modifié après coup → le code de N ne change pas.
+
+**Limite** : 20 bits, adaptés à une comparaison humaine immédiate ; ils ne protègent pas un utilisateur qui
+autorise sans comparer. L'écran le demande explicitement.

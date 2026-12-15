@@ -17,6 +17,8 @@ export const ObjectType = {
   Statement: 2,
   KeyWrap: 3,
   PairingOffer: 4,
+  /** Recovery key sealed with a key derived from the account password (§ 15). */
+  RecoverySeal: 5,
 } as const;
 export type ObjectTypeCode = (typeof ObjectType)[keyof typeof ObjectType];
 
