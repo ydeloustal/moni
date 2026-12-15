@@ -107,3 +107,13 @@ persistée, tests de montée de version v2 → v3 sur SQLite et Dexie). Migratio
 Restent deux points faibles non bloquants : une base locale v3 de développement de l'ancienne définition
 (`safety_copy`, jamais publiée) ne se répare pas seule (« Remplacer » y échoue sans rien perdre) ; deux
 approbations qui se chevauchent après expiration de la réservation peuvent réafficher une demande déjà aboutie.
+
+## Branche `refonte/cles-compte` (16/12/2026)
+
+- **Audit** : NON VALIDÉ. E1 (retrait d'un appareil volé impossible sans mot de passe), M1 (serrure écrite sans
+  condition), M2 (comptes mixtes : session Google exemptée de TOTP recevant la serrure), M3 (rappel du kit pour
+  Google), F1–F5. Vérifié sans problème : règle `amr` fermée par défaut, objet type 6, révocation avec rotation de
+  `RK`, QR retiré des parcours avec compte, prototype passkey isolé (type 7 non enregistré).
+- **Contre-audit** (`2b88fdb`) : **VALIDÉ**. Tous corrigés et testés (624 tests). Reste pour la relecture
+  cryptographique : F3 (même clé de données utilisée par AES-GCM, HKDF et l'engagement) ; risque résiduel faible : tout
+  perdre avant d'avoir ressaisi le mot de passe après un retrait sans mot de passe → nouveau kit seulement.
