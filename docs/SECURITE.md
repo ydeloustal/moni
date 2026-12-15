@@ -87,14 +87,20 @@ locale) ; ce lien survit à la déconnexion et disparaît avec « Effacer toutes
 
 Les autres voies d'ajout (code de secours, demande, QR) refusent tant que ce choix n'est pas fait.
 
-« Remplacer » et « Commencer avec un budget vide » gardent d'abord une **copie dédiée** du budget remplacé,
-dans la base locale mais hors de l'anneau des instantanés (jamais élaguée par les instantanés, les chargements
-ni les points de contrôle ; effacée avec « Effacer toutes mes données »). **Réglages → Mes données** propose
-« Restaurer le budget d'avant le remplacement » (après confirmation, il remplace le budget de l'appareil et,
-connecté, se synchronise comme une modification ordinaire) et « Supprimer la copie ». Le budget local est
-remplacé par un budget vide ; la première synchro prend le budget du compte et y fusionne, avec ce budget vide
-pour base commune, ce qui a été saisi entre-temps (rien n'est perdu). Limite : si l'app redémarre avant cette
-première synchro, la fusion se fait sans base commune (fusion ordinaire, rien n'est perdu non plus).
+« Remplacer » et « Commencer avec un budget vide » ajoutent d'abord une **copie de sécurité** du budget
+remplacé (une par remplacement, jamais écrasée ni élaguée automatiquement), dans la base locale mais hors de
+l'anneau des instantanés, avec sa date et, s'il est connu, le compte Moni d'origine ; effacées avec « Effacer
+toutes mes données ». **Réglages → Mes données** liste les copies (date, origine, liste rechargée au retour sur
+l'écran) ; chacune se supprime ou se restaure, après confirmation :
+
+- appareil lié à un compte : **ajout** (fusion sans base commune : le contenu de la copie s'ajoute, rien n'est
+  supprimé du compte, la version du compte est gardée quand une donnée diffère), synchronisé sur tous les
+  appareils ;
+- appareil non lié : la copie remplace le budget de l'appareil.
+
+Un échec de restauration ou de suppression s'affiche. Le budget local est remplacé par un budget vide, gardé
+comme base dans l'état de synchro de l'appareil (il survit à un redémarrage) ; la première synchro prend le
+budget du compte et y fusionne ce qui a été saisi entre-temps (rien n'est perdu).
 
 ## 3. Menaces
 
@@ -238,8 +244,9 @@ Pour chaque menace : ce qui protège, ce qui reste possible.
 - `server/sync-core/__tests__/accountSecurity.test.ts` : 2FA facultative, codes de récupération.
 - `src/features/account/__tests__/` : connexion (seules des valeurs `Mn1-…` partent, même refusées),
   propriétaire du budget local (choix fusionner / remplacer / annuler), « Remplacer » avec le vrai stockage
-  (copie dédiée intacte et restaurable, saisies gardées), rafraîchissement de jeton sans réponse avec le vrai
+  (deux copies successives gardées et restaurables, ajout sans suppression sur un appareil lié, saisies gardées), rafraîchissement de jeton sans réponse avec le vrai
   client Supabase, actions du compte avec une synchro bloquée, écrans de compte et de sécurité, `syncNow`.
-- `src/features/settings/__tests__/SafetyCopyRow.test.tsx` : restauration et suppression de la copie dédiée.
+- `src/features/settings/__tests__/SafetyCopyRow.test.tsx` : liste des copies, restauration (remplacement ou ajout), suppression, erreurs, rechargement au focus.
+- `src/services/storage/__tests__/upgrade.test.ts` : montée de version v2 → v3 (SQLite et IndexedDB).
 - `src/services/backend/__tests__/` : délai maximal des requêtes, `passwordIsCorrect` limité à `authSecret`.
 - `npm run supabase:e2e` : tout le parcours contre la stack Supabase locale.

@@ -619,8 +619,9 @@ disponible en option avancée.
    seulement tant qu'elle est `pending`.
 8. Approbation sans course possible avec l'abandon : à l'étape 5, le serveur **réserve** d'abord la demande
    (`pending` → `approving`, écriture conditionnelle), puis ajoute la déclaration au journal, puis passe la
-   demande à `approved`. Si l'ajout échoue (journal modifié entre-temps, erreur), la demande revient à
-   `pending`. Un `cancel` reçu pendant `approving` ou après `approved` est refusé (409) : N vérifie alors le
+   demande à `approved`. La réservation tombe au bout d'une minute si l'appel ne se termine pas (fonction
+   arrêtée) : la demande redevient annulable et approuvable. Si l'ajout échoue, la demande ne revient à
+   `pending` que si le journal ne contient pas la déclaration (une erreur après validation vaut succès). Un `cancel` reçu pendant `approving` ou après `approved` est refusé (409) : N vérifie alors le
    journal et termine son ajout (ou attend qu'il soit fini) au lieu d'oublier ses clés. Chaque réponse
    (`answer`, `reveal`, `decline`, `cancel`, réservation, approbation) est une écriture conditionnelle sur
    l'état attendu de la demande : de deux réponses simultanées, une seule est retenue, l'autre reçoit 409 (ou

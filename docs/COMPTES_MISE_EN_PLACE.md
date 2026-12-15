@@ -138,9 +138,14 @@ livrerait le mot de passe, donc le bloc scellé, à un serveur hostile (audit QA
    alter table sync.device_requests add constraint device_requests_status_check
      check (status in ('pending', 'approved', 'declined'));
    ```
-2. **App** : copie dédiée du budget remplacé (nouvelle table locale `safety_copy` en SQLite, version 3 du
-   schéma ; table `safetyCopy` en IndexedDB, version 3), restaurable dans Réglages → Mes données ; question
-   posée pour tout budget sans propriétaire connu ; délai de 25 s aussi pour Supabase Auth.
+2. **App** : copies de sécurité du budget remplacé (table locale `safety_copies`, plusieurs lignes : id, date,
+   propriétaire d'origine, données ; SQLite version 3, IndexedDB version 3 `safetyCopies`, jamais publiées
+   avant, donc redéfinies sans v4), restaurable dans Réglages → Mes données ; question
+   posée pour tout budget sans propriétaire connu ; délai de 25 s aussi pour Supabase Auth. Restauration par
+   ajout sur un appareil lié (rien n'est supprimé du compte).
+3. **Migration** `20261215160000_device_request_reserved_at.sql` (additive : colonne `reserved_at`, la
+   réservation `approving` tombe après une minute). À appliquer avant la fonction. Retour arrière :
+   `alter table sync.device_requests drop column if exists reserved_at;`
 
 ## Limites connues
 
