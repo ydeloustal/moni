@@ -28,6 +28,7 @@ const deviceRequestOf = (row: postgres.Row): StoredDeviceRequest => ({
     ? { deviceId: row.approver_device, nonce: bytes(row.approver_nonce) }
     : null,
   requesterNonce: row.requester_nonce ? bytes(row.requester_nonce) : null,
+  reservedAt: row.reserved_at ? new Date(row.reserved_at).getTime() : null,
   createdAt: new Date(row.created_at).getTime(),
   expiresAt: new Date(row.expires_at).getTime(),
 });
@@ -208,16 +209,18 @@ export function postgresRepository(sql: Sql): SyncRepository {
       await sql`
         insert into sync.device_requests
           (id, account_id, device_id, record, commitment, status, approver_device, approver_nonce,
-           requester_nonce, created_at, expires_at)
+           requester_nonce, reserved_at, created_at, expires_at)
         values (${request.id}, ${request.accountId}, ${request.deviceId}, ${request.record},
                 ${request.commitment}, ${request.status}, ${request.approver?.deviceId ?? null},
                 ${request.approver?.nonce ?? null}, ${request.requesterNonce},
+                ${request.reservedAt ? time(request.reservedAt) : null},
                 ${time(request.createdAt)}, ${time(request.expiresAt)})
         on conflict (id) do update set
           status = excluded.status,
           approver_device = excluded.approver_device,
           approver_nonce = excluded.approver_nonce,
-          requester_nonce = excluded.requester_nonce`;
+          requester_nonce = excluded.requester_nonce,
+          reserved_at = excluded.reserved_at`;
     },
 
     async updateDeviceRequest(next, expected) {
@@ -226,11 +229,13 @@ export function postgresRepository(sql: Sql): SyncRepository {
           status = ${next.status},
           approver_device = ${next.approver?.deviceId ?? null},
           approver_nonce = ${next.approver?.nonce ?? null},
-          requester_nonce = ${next.requesterNonce}
+          requester_nonce = ${next.requesterNonce},
+          reserved_at = ${next.reservedAt ? time(next.reservedAt) : null}
         where id = ${next.id}
           and status = ${expected.status}
           and approver_device is not distinct from ${expected.approver?.deviceId ?? null}
           and (requester_nonce is null) = ${expected.requesterNonce === null}
+          and reserved_at is not distinct from ${expected.reservedAt ? time(expected.reservedAt) : null}
         returning id`;
       return rows.length === 1;
     },

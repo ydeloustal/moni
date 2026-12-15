@@ -475,20 +475,28 @@ describe('device requests (6-digit code)', () => {
 
   /** A server whose appendLog can be interrupted, to run another request right in the middle. */
   function instrumented() {
-    const clock = Date.UTC(2026, 11, 14, 9);
+    const time = { now: Date.UTC(2026, 11, 14, 9) };
+    const clock = () => time.now;
     const repository = memoryRepository();
-    const hooks: { beforeAppend?: () => Promise<void>; failAppend?: boolean } = {};
+    const hooks: {
+      beforeAppend?: () => Promise<void>;
+      failAppend?: boolean;
+      /** The append is committed, then the answer is lost (connection cut). */
+      failAfterCommit?: boolean;
+    } = {};
     const appendLog = repository.appendLog.bind(repository);
     repository.appendLog = async (...args) => {
       await hooks.beforeAppend?.();
       if (hooks.failAppend) throw new Error('database down');
-      return appendLog(...args);
+      const written = await appendLog(...args);
+      if (hooks.failAfterCommit) throw new Error('connection lost after commit');
+      return written;
     };
     const handler = createSyncHandler({
       serverId: SERVER_ID,
       repository,
       random: seededRandom(1),
-      now: () => clock,
+      now: clock,
       requireUser: true,
     });
     const client = (seed: number) =>
@@ -498,10 +506,10 @@ describe('device requests (6-digit code)', () => {
         store: memorySyncStore(),
         serverId: SERVER_ID,
         random: seededRandom(seed),
-        now: () => clock,
+        now: clock,
         acknowledge: DRAFT_PROTOCOL_ACK,
       });
-    return { repository, handler, hooks, client };
+    return { repository, handler, hooks, client, time };
   }
 
   it('a cancel arriving during the approval is refused: the device joins, no ghost', async () => {
@@ -549,6 +557,72 @@ describe('device requests (6-digit code)', () => {
     expect(await laptop.cancelDeviceRequest()).toBe('cancelled');
     expect(repository.store.deviceRequests.get(ready.id)?.status).toBe('declined');
     expect((await phone.devices()).filter(d => d.active)).toHaveLength(1);
+  });
+
+  /** Phone in the account, laptop's request answered and revealed: ready to approve. */
+  async function readyToApprove(setupResult: ReturnType<typeof instrumented>) {
+    const phone = setupResult.client(11);
+    const budget = fictitiousBudget(TODAY);
+    await phone.createAccount(budget);
+    const laptop = setupResult.client(22);
+    await laptop.requestDevice();
+    await phone.deviceRequests();
+    await laptop.checkDeviceRequest();
+    const [ready] = await phone.deviceRequests();
+    return { phone, laptop, ready, budget };
+  }
+
+  it('an append committed but answered with an error: the request is approved, not put back', async () => {
+    const server = instrumented();
+    const { phone, laptop, ready, budget } = await readyToApprove(server);
+    server.hooks.failAfterCommit = true;
+    await phone.approveDeviceRequest(ready.id); // the log says it was written: success
+    server.hooks.failAfterCommit = false;
+    expect(server.repository.store.deviceRequests.get(ready.id)?.status).toBe('approved');
+    expect(await laptop.checkDeviceRequest()).toEqual({ state: 'paired' });
+    expect((await laptop.sync(null, TODAY)).state).toEqual(budget);
+  });
+
+  it('a reservation left by a stopped approval lapses after a minute: cancellable again', async () => {
+    const server = instrumented();
+    const { phone, laptop, ready } = await readyToApprove(server);
+    const stored = server.repository.store.deviceRequests.get(ready.id)!;
+    // The approving call stopped right after its reservation.
+    server.repository.store.deviceRequests.set(ready.id, {
+      ...stored,
+      status: 'approving',
+      reservedAt: server.time.now,
+    });
+    const cancel = () =>
+      server.handler.handle(
+        { method: 'POST', path: `/v0/device-requests/${ready.id}/cancel`, body: {} },
+        { userId: 'alice' },
+      );
+    expect((await cancel()).status).toBe(409);
+    expect(await phone.deviceRequests()).toEqual([]);
+    server.time.now += 61_000;
+    // Listed again for the devices of the account, then cancelled by the new device.
+    expect((await phone.deviceRequests()).map(r => r.id)).toEqual([ready.id]);
+    expect(await laptop.cancelDeviceRequest()).toBe('cancelled');
+    expect(server.repository.store.deviceRequests.get(ready.id)?.status).toBe('declined');
+  });
+
+  it('a lapsed reservation can be approved again by the device of the code', async () => {
+    const server = instrumented();
+    const { phone, laptop, ready, budget } = await readyToApprove(server);
+    const stored = server.repository.store.deviceRequests.get(ready.id)!;
+    server.repository.store.deviceRequests.set(ready.id, {
+      ...stored,
+      status: 'approving',
+      reservedAt: server.time.now - 61_000,
+    });
+    await phone.approveDeviceRequest(ready.id);
+    expect(server.repository.store.deviceRequests.get(ready.id)).toMatchObject({
+      status: 'approved',
+      reservedAt: null,
+    });
+    expect(await laptop.checkDeviceRequest()).toEqual({ state: 'paired' });
+    expect((await laptop.sync(null, TODAY)).state).toEqual(budget);
   });
 
   it('expires after 10 minutes and limits open requests', async () => {

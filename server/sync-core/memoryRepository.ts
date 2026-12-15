@@ -132,7 +132,8 @@ export function memoryRepository(): SyncRepository & { store: MemoryStore } {
         !stored ||
         stored.status !== expected.status ||
         (stored.approver?.deviceId ?? null) !== (expected.approver?.deviceId ?? null) ||
-        (stored.requesterNonce === null) !== (expected.requesterNonce === null)
+        (stored.requesterNonce === null) !== (expected.requesterNonce === null) ||
+        (stored.reservedAt ?? null) !== (expected.reservedAt ?? null)
       ) {
         return false;
       }

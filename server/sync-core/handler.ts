@@ -70,6 +70,11 @@ export interface SyncHandlerOptions {
   challengeMs?: number;
   /** How long a device request waits for an answer (default 10 min). */
   deviceRequestMs?: number;
+  /**
+   * How long an approving device holds its reservation of a request (default 1 min): if it never finishes
+   * (function stopped), the request can be cancelled or approved again after that.
+   */
+  deviceRequestReservationMs?: number;
   /** Payment is out of scope: every account may upload unless told otherwise. */
   canUpload?: (accountId: string) => boolean | Promise<boolean>;
 }
@@ -183,6 +188,7 @@ export function createSyncHandler(options: SyncHandlerOptions) {
   const sessionMs = options.sessionMs ?? 15 * 60 * 1000;
   const challengeMs = options.challengeMs ?? 60 * 1000;
   const deviceRequestMs = options.deviceRequestMs ?? 10 * 60 * 1000;
+  const reservationMs = options.deviceRequestReservationMs ?? 60 * 1000;
   const MAX_OPEN_REQUESTS = 3;
   const canUpload = options.canUpload ?? (() => true);
 
@@ -453,29 +459,33 @@ export function createSyncHandler(options: SyncHandlerOptions) {
     }
 
     // The request is reserved first ('approving', conditional write): a cancellation can no longer slip in
-    // between this check and the append. Put back to 'pending' if the append does not happen.
+    // between this check and the append. The reservation lapses after `reservationMs` if this call never
+    // finishes; it is put back to 'pending' only when the append was certainly not committed.
     let reserved: StoredDeviceRequest | null = null;
     if (request) {
-      reserved = { ...request, status: 'approving' };
-      if (!(await repo.updateDeviceRequest(reserved, request))) throw notFound();
+      reserved = { ...request, status: 'approving', reservedAt: options.now() };
+      if (!(await cas(reserved, request))) throw notFound();
     }
-    let written = false;
+    const change = { statements, wraps, confirmations, newDevices: added, logState, recoverySeal };
+    let written: boolean;
     try {
-      written = await repo.appendLog(account.id, head.seq, {
-        statements,
-        wraps,
-        confirmations,
-        newDevices: added,
-        logState,
-        recoverySeal,
-      });
-    } finally {
-      if (request && reserved && !written) await repo.updateDeviceRequest(request, reserved);
+      written = await repo.appendLog(account.id, head.seq, change);
+    } catch (error) {
+      // An error after the commit (connection lost while answering): the log tells.
+      written = await committed(account.id, head.seq, statements[0]).catch(() => false);
+      if (!written) {
+        if (request && reserved)
+          await repo.updateDeviceRequest(request, reserved).catch(() => false);
+        throw error;
+      }
+    }
+    if (request && reserved) {
+      await repo.updateDeviceRequest(
+        written ? { ...request, status: 'approved', reservedAt: null } : request,
+        reserved,
+      );
     }
     if (!written) throw moved();
-    if (request && reserved) {
-      await repo.updateDeviceRequest({ ...request, status: 'approved' }, reserved);
-    }
     return ok({ logHead: logHeadOf(logState) });
   }
 
@@ -498,6 +508,30 @@ export function createSyncHandler(options: SyncHandlerOptions) {
   /** Another answer changed the request at the same moment (compare-and-set lost). */
   const changed = () => new HttpError(409, 'conflict', 'request changed');
 
+  /** The stored version of each request as seen (`live`), the one a conditional write must match. */
+  const storedOf = new WeakMap<StoredDeviceRequest, StoredDeviceRequest>();
+
+  /** A request as it stands now: a lapsed reservation ('approving' for too long) is 'pending' again. */
+  function live(stored: StoredDeviceRequest): StoredDeviceRequest {
+    if (stored.status !== 'approving' || (stored.reservedAt ?? 0) + reservationMs > options.now()) {
+      return stored;
+    }
+    const settled = { ...stored, status: 'pending' as const, reservedAt: null };
+    storedOf.set(settled, stored);
+    return settled;
+  }
+
+  /** Conditional write of `next` over the stored version `current` was read from. */
+  const cas = (next: StoredDeviceRequest, current: StoredDeviceRequest) =>
+    repo.updateDeviceRequest(next, storedOf.get(current) ?? current);
+
+  /** True when the log holds `statement` right after `headSeq` (the append was committed). */
+  async function committed(accountId: string, headSeq: number, statement: Uint8Array) {
+    const after = await repo.getAccount(accountId);
+    const next = after?.log[headSeq + 1];
+    return !!next && equalBytes(next, statement);
+  }
+
   /** A live request of this account; expired, unknown or another account's: 404. */
   async function openRequest(value: unknown, accountId: string): Promise<StoredDeviceRequest> {
     const id = encodeId(decodeId(value, 'request id'));
@@ -505,7 +539,7 @@ export function createSyncHandler(options: SyncHandlerOptions) {
     if (!request || request.accountId !== accountId || request.expiresAt <= options.now()) {
       throw notFound();
     }
-    return request;
+    return live(request);
   }
 
   async function createDeviceRequest(body: Record<string, unknown>, userId: string | null) {
@@ -525,9 +559,9 @@ export function createSyncHandler(options: SyncHandlerOptions) {
       throw new HttpError(409, 'conflict', 'device exists');
     }
     const now = options.now();
-    const open = (await repo.listDeviceRequests(account.id)).filter(
-      r => r.status === 'pending' && r.expiresAt > now,
-    );
+    const open = (await repo.listDeviceRequests(account.id))
+      .map(live)
+      .filter(r => r.status === 'pending' && r.expiresAt > now);
     if (open.length >= MAX_OPEN_REQUESTS) {
       throw new HttpError(409, 'conflict', 'too many open device requests');
     }
@@ -540,6 +574,7 @@ export function createSyncHandler(options: SyncHandlerOptions) {
       status: 'pending',
       approver: null,
       requesterNonce: null,
+      reservedAt: null,
       createdAt: now,
       expiresAt: now + deviceRequestMs,
     };
@@ -560,7 +595,7 @@ export function createSyncHandler(options: SyncHandlerOptions) {
       // The new device gives up: the request closes for every device of the account.
       if (request.status !== 'pending') throw new HttpError(409, 'conflict', 'request closed');
       const cancelled = { ...request, status: 'declined' as const };
-      if (!(await repo.updateDeviceRequest(cancelled, request))) throw changed();
+      if (!(await cas(cancelled, request))) throw changed();
       return ok(requestView(cancelled));
     }
     if (action !== 'reveal') throw notFound();
@@ -574,7 +609,7 @@ export function createSyncHandler(options: SyncHandlerOptions) {
       throw bad('nonce does not match the commitment');
     }
     const revealed = { ...request, requesterNonce: nonce };
-    if (!(await repo.updateDeviceRequest(revealed, request))) throw changed();
+    if (!(await cas(revealed, request))) throw changed();
     return ok(requestView(revealed));
   }
 
@@ -592,12 +627,12 @@ export function createSyncHandler(options: SyncHandlerOptions) {
       if (nonce.length !== REQUEST_NONCE_LENGTH) throw bad('nonce');
       if (request.approver) throw new HttpError(409, 'conflict', 'already answered');
       const answered = { ...request, approver: { deviceId, nonce } };
-      if (!(await repo.updateDeviceRequest(answered, request))) throw changed();
+      if (!(await cas(answered, request))) throw changed();
       return ok(requestView(answered));
     }
     if (action === 'decline') {
       const declined = { ...request, status: 'declined' as const };
-      if (!(await repo.updateDeviceRequest(declined, request))) throw changed();
+      if (!(await cas(declined, request))) throw changed();
       return ok(requestView(declined));
     }
     throw notFound();
@@ -742,9 +777,9 @@ export function createSyncHandler(options: SyncHandlerOptions) {
     const { account, deviceId } = await authenticate(request, userId);
     if (key === `GET ${ROUTES.deviceRequests}`) {
       const now = options.now();
-      const open = (await repo.listDeviceRequests(account.id)).filter(
-        r => r.status === 'pending' && r.expiresAt > now,
-      );
+      const open = (await repo.listDeviceRequests(account.id))
+        .map(live)
+        .filter(r => r.status === 'pending' && r.expiresAt > now);
       return ok({ requests: open.map(requestView) });
     }
     if (requestMatch && request.method === 'POST') {

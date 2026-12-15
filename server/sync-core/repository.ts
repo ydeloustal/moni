@@ -72,6 +72,8 @@ export interface StoredDeviceRequest {
   status: 'pending' | 'approving' | 'approved' | 'declined';
   approver: { deviceId: string; nonce: Uint8Array } | null;
   requesterNonce: Uint8Array | null;
+  /** When the approving device reserved it (status `approving`); null otherwise. Milliseconds. */
+  reservedAt?: number | null;
   createdAt: number;
   expiresAt: number;
 }
