@@ -1,26 +1,24 @@
 /**
  * New device whose account already lives on another device, and which could not join on its own (Google
  * account, password changed elsewhere, keys no longer in memory). Choices, simplest first: the password,
- * a request approved on another device (same 6-digit code on both screens), the recovery code, the QR code.
+ * the recovery kit (recovery code). Last resort only, behind « Je n’arrive pas à retrouver mes données »:
+ * a request approved on another device (same 6-digit code on both screens). No QR code with an account
+ * (the local QR transfer is for the no-account mode only, docs/ARCHITECTURE_CLES_COMPTE.md § 4.4).
  */
 import { useEffect, useState } from 'react';
-import { View } from 'react-native';
 import { AppText, Banner, Button, Card, LoadingState, Stack, TextField } from '@/components';
-import { QrCode } from '@/features/transfer/components/QrCode';
 import { space } from '@/theme';
 import { unlockWithPassword } from '../services/authService';
 import {
   cancelDeviceRequest,
   checkDeviceRequest,
-  completePairing,
-  createPairingOffer,
   joinWithPassword,
   requestDevice,
   restoreWithCode,
 } from '../services/syncService';
 import { useAction } from './useAction';
 
-type Mode = 'choose' | 'password' | 'request' | 'code' | 'qr';
+type Mode = 'choose' | 'password' | 'code' | 'help' | 'request';
 const POLL_MS = 3000;
 
 export function JoinCard({
@@ -37,7 +35,6 @@ export function JoinCard({
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [shown, setShown] = useState<string | null>(null);
-  const [offer, setOffer] = useState<string | null>(null);
   const { busy, error, setError, run } = useAction();
 
   // Request to another device: create it, then follow it until approved.
@@ -79,24 +76,6 @@ export function JoinCard({
     };
   }, [mode, run, onJoined, setError]);
 
-  // QR code (advanced): shown here, scanned on the other device.
-  useEffect(() => {
-    if (mode !== 'qr') return;
-    let alive = true;
-    void run(() => createPairingOffer()).then(value => alive && value && setOffer(value));
-    const timer = setInterval(() => {
-      void completePairing()
-        .then(result => {
-          if (alive && result === 'paired') onJoined({});
-        })
-        .catch(() => undefined);
-    }, POLL_MS);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  }, [mode, run, onJoined]);
-
   const back = async () => {
     if (mode === 'request') {
       const result = await cancelDeviceRequest().catch(() => 'cancelled' as const);
@@ -131,14 +110,37 @@ export function JoinCard({
             ) : null}
             <Button
               kind={passwordAccount ? 'secondary' : 'primary'}
+              label="J’ai mon kit de secours"
+              onPress={() => setMode('code')}
+              testID="join-code"
+            />
+            <Button
+              kind="ghost"
+              label="Je n’arrive pas à retrouver mes données"
+              onPress={() => setMode('help')}
+              testID="join-help"
+            />
+            <AppText variant="caption" tone="muted">
+              Le budget de cet appareil sera fusionné avec celui du compte : rien n’est perdu.
+            </AppText>
+          </>
+        ) : null}
+
+        {mode === 'help' ? (
+          <>
+            <AppText tone="ink2">
+              {passwordAccount
+                ? 'Sans ton mot de passe actuel ni ton kit de secours, il reste une solution : autoriser cet appareil depuis un autre appareil déjà connecté à ton compte, que tu as en main.'
+                : 'Sans ton kit de secours, il reste une solution : autoriser cet appareil depuis un autre appareil déjà connecté à ton compte, que tu as en main.'}
+            </AppText>
+            <Button
               label="Autoriser depuis un autre appareil"
               onPress={() => setMode('request')}
               testID="join-request"
             />
-            <Button label="J’ai mon code de secours" onPress={() => setMode('code')} />
-            <Button kind="ghost" label="Avancé : QR code" onPress={() => setMode('qr')} />
             <AppText variant="caption" tone="muted">
-              Le budget de cet appareil sera fusionné avec celui du compte : rien n’est perdu.
+              Sans aucun de ces moyens, tes données synchronisées ne peuvent pas être déchiffrées,
+              même par Moni : c’est le prix du chiffrement de bout en bout.
             </AppText>
           </>
         ) : null}
@@ -166,7 +168,7 @@ export function JoinCard({
                   if (result === 'joined') onJoined({});
                   else if (result) {
                     setError(
-                      'Ton mot de passe a changé depuis la dernière synchronisation : autorise cet appareil depuis un autre, ou utilise ton code de secours.',
+                      'Ton mot de passe a changé depuis la dernière synchronisation : utilise ton kit de secours.',
                     );
                     setMode('choose');
                   }
@@ -196,7 +198,7 @@ export function JoinCard({
         {mode === 'code' ? (
           <>
             <TextField
-              label="Code de secours"
+              label="Code de secours (dans ton kit de secours)"
               value={code}
               onChangeText={setCode}
               autoCapitalize="characters"
@@ -211,19 +213,6 @@ export function JoinCard({
               }
               testID="sync-restore"
             />
-          </>
-        ) : null}
-
-        {mode === 'qr' ? (
-          <>
-            <AppText tone="ink2">
-              Sur ton autre appareil : Réglages → Compte Moni → Ajouter un appareil par QR code,
-              puis scanne ce code.
-            </AppText>
-            <View style={{ alignItems: 'center' }}>
-              {offer ? <QrCode value={offer} size={240} label="QR code d’appairage" /> : null}
-            </View>
-            <LoadingState label="En attente de l’autre appareil…" />
           </>
         ) : null}
 

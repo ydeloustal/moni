@@ -121,7 +121,7 @@ describe('Moni account screen', () => {
     expect(auth.signUp).not.toHaveBeenCalled();
   });
 
-  it('on a new device of a Google account, asks another device and shows the code', async () => {
+  it('on a new device of a Google account, the recovery kit comes first; another device is the last resort', async () => {
     mocked(auth.currentStep).mockResolvedValue({ ...signedIn, passwordAccount: false });
     mocked(sync.setUpSync)
       .mockResolvedValueOnce({ kind: 'needs-device', passwordAccount: false, passwordKnown: false })
@@ -132,7 +132,12 @@ describe('Moni account screen', () => {
       .mockResolvedValue({ state: 'paired' });
 
     await renderWithProviders(<MoniAccountScreen />);
+    expect(await screen.findByTestId('join-code')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Saisir mon mot de passe' })).toBeNull();
+    // No approval nor QR code on the first screen.
+    expect(screen.queryByTestId('join-request')).toBeNull();
+    expect(screen.queryByText(/QR/)).toBeNull();
+    await fireEvent.press(screen.getByTestId('join-help'));
     await fireEvent.press(await screen.findByTestId('join-request'));
     await waitFor(() => expect(screen.getByTestId('request-code')).toHaveTextContent('123 456'));
     expect(sync.requestDevice).toHaveBeenCalled();
@@ -145,11 +150,18 @@ describe('Moni account screen', () => {
       .mockResolvedValue({ kind: 'ready' });
     mocked(sync.restoreWithCode).mockResolvedValue({});
     await renderWithProviders(<MoniAccountScreen />);
-    await fireEvent.press(await screen.findByRole('button', { name: 'J’ai mon code de secours' }));
-    await fireEvent.changeText(screen.getByLabelText('Code de secours'), 'CODE');
+    await screen.findByRole('button', { name: 'Saisir mon mot de passe' });
+    expect(screen.queryByTestId('join-request')).toBeNull();
+    await fireEvent.press(await screen.findByRole('button', { name: 'J’ai mon kit de secours' }));
+    await fireEvent.changeText(
+      screen.getByLabelText('Code de secours (dans ton kit de secours)'),
+      'CODE',
+    );
     await fireEvent.press(screen.getByTestId('sync-restore'));
     expect(sync.restoreWithCode).toHaveBeenCalledWith('CODE');
     expect(await screen.findByText('Synchronisation activée')).toBeTruthy();
+    // The account screens offer no QR pairing any more.
+    expect(screen.queryByText(/QR/)).toBeNull();
   });
 
   it('shows a request from a new device with its code, and approves it', async () => {

@@ -3,7 +3,9 @@
  * Second factor rules of the Moni API, shared by the tests and the Supabase Edge Function
  * (docs/SECURITE.md § 2FA):
  * - the second factor (TOTP) is optional: a session at level aal2 is required only from users who have a
- *   verified factor (read through the Supabase admin API, cached for a few seconds);
+ *   verified factor (read through the Supabase admin API, cached for a few seconds), and only when the
+ *   session was not opened with Google: the TOTP protects the password sign-in (`amr` claim,
+ *   src/features/sync/domain/secondFactor.ts). A Google session never needs it; the factor stays in place;
  * - 2FA recovery codes: 10 high-entropy codes generated when the user asks (after enabling the factor),
  *   shown once, stored as SHA-256 hashes. One code, typed at the second-factor step (aal1 session), deletes
  *   the user's TOTP factors so that they can sign in again without their phone.
@@ -13,6 +15,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { isObject, type ApiResponse } from '../../src/features/sync/domain/api.ts';
+import { totpAppliesTo } from '../../src/features/sync/domain/secondFactor.ts';
 
 export interface MfaAdmin {
   /** Ids of the user's verified TOTP factors. */
@@ -83,9 +86,18 @@ export function createAccountSecurity(options: AccountSecurityOptions) {
     return value;
   }
 
-  /** Whether a session at `aal` may use `path`. The 2FA recovery route accepts aal1 by design. */
-  async function allows(userId: string, aal: AssuranceLevel, path: string): Promise<boolean> {
+  /**
+   * Whether a session at `aal`, signed in with the methods of its `amr` claim, may use `path`. The 2FA
+   * recovery route accepts aal1 by design. A missing or unreadable `amr` counts as a password sign-in.
+   */
+  async function allows(
+    userId: string,
+    aal: AssuranceLevel,
+    path: string,
+    amr?: unknown,
+  ): Promise<boolean> {
     if (aal === 'aal2' || path === MFA_ROUTES.recover) return true;
+    if (!totpAppliesTo(amr)) return true;
     return !(await hasSecondFactor(userId));
   }
 

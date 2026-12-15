@@ -1,7 +1,8 @@
 /**
- * Signed in: the sync sets itself up (account created on the first device, password or request to another
- * device on a new one), then runs on its own. This panel only shows what needs the user: a recovery code to
- * note, a new device to allow, a way to bring the key to this device. The rest is in Security.
+ * Signed in: the sync sets itself up (account created on the first device, password or recovery kit on a
+ * new one; approval by another device as a last resort), then runs on its own. This panel only shows what
+ * needs the user: a recovery code to note, a new device to allow, a way to bring the key to this device.
+ * The rest is in Security. No QR code with an account (docs/ARCHITECTURE_CLES_COMPTE.md § 4.4).
  */
 import { restartAccountSync } from '../sync/accountSync';
 import { router } from 'expo-router';
@@ -11,18 +12,15 @@ import {
   Banner,
   Button,
   Card,
-  Divider,
   ListRow,
   LoadingState,
   Stack,
   TextField,
   useConfirm,
 } from '@/components';
-import { QrScanner } from '@/features/transfer/components/QrScanner';
 import { space } from '@/theme';
 import type { AuthStep } from '../services/authService';
 import {
-  approvePairing,
   deleteAccount,
   isLastDevice,
   setUpSync,
@@ -126,7 +124,7 @@ export function SyncPanel({
         : {
             title: 'Se déconnecter ?',
             message:
-              'Cet appareil quitte la synchronisation. Ton budget reste ici ; tes autres appareils ne sont pas touchés. Pour revenir, il faudra ton mot de passe, un autre appareil connecté ou ton code de secours.',
+              'Cet appareil quitte la synchronisation. Ton budget reste ici ; tes autres appareils ne sont pas touchés. Pour revenir, il faudra ton mot de passe ou ton kit de secours (code de secours).',
             confirmLabel: 'Se déconnecter',
           },
     );
@@ -213,8 +211,6 @@ export function SyncPanel({
             subtitle="Appareils connectés, double authentification, mot de passe, code de secours"
             onPress={() => router.push('/security')}
           />
-          <Divider />
-          <QrPairing onAdded={start} />
         </Card>
         <DeviceRequestsCard onChanged={start} />
       </>
@@ -272,49 +268,6 @@ export function SyncPanel({
           )}
         </Stack>
       </Card>
-    </Stack>
-  );
-}
-
-/** Advanced: adds a device that shows a pairing QR code (the request with a code is the usual way). */
-function QrPairing({ onAdded }: { onAdded: () => void }) {
-  const [scanning, setScanning] = useState(false);
-  const [added, setAdded] = useState(false);
-  const { error, run } = useAction();
-  const confirm = useConfirm();
-
-  async function scanned(data: string) {
-    setScanning(false);
-    const ok = await confirm({
-      title: 'Ajouter cet appareil ?',
-      message:
-        'Il pourra lire et modifier ton budget synchronisé. N’accepte que si tu viens d’afficher ce code sur ton propre appareil.',
-      confirmLabel: 'Ajouter',
-    });
-    if (!ok) return;
-    if (await run(() => approvePairing(data))) {
-      setAdded(true);
-      onAdded();
-    }
-  }
-
-  return (
-    <Stack gap={space.sm}>
-      {scanning ? (
-        <>
-          <QrScanner onScan={data => void scanned(data)} />
-          <Button kind="ghost" label="Annuler" onPress={() => setScanning(false)} />
-        </>
-      ) : (
-        <Button
-          kind="ghost"
-          icon="camera"
-          label="Ajouter un appareil par QR code"
-          onPress={() => setScanning(true)}
-        />
-      )}
-      {added ? <Banner tone="good" title="Appareil ajouté. Il va recevoir ton budget." /> : null}
-      {error ? <Banner tone="bad" title={error} /> : null}
     </Stack>
   );
 }

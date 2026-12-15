@@ -74,6 +74,14 @@ describe('Security page', () => {
     await waitFor(() => expect(sync.revokeDevice).toHaveBeenCalledWith('bb'));
   });
 
+  it('offers no 2FA to an account that only signs in with Google', async () => {
+    mocked(auth.currentStep).mockResolvedValue({ ...signedIn, passwordAccount: false });
+    await renderWithProviders(<SecurityScreen />);
+    expect(await screen.findByText('Cet appareil')).toBeTruthy();
+    expect(screen.queryByTestId('two-factor-enable')).toBeNull();
+    expect(auth.twoFactorStatus).not.toHaveBeenCalled();
+  });
+
   it('turns 2FA on and shows the 10 recovery codes once', async () => {
     const codes = Array.from({ length: 10 }, (_, i) => `AAAA-BBBB-CCCC-DDD${i}`);
     mocked(auth.startTotpSetup).mockResolvedValue({

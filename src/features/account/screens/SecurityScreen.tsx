@@ -88,7 +88,8 @@ function AccountSecurity() {
       {recoveryCode ? (
         <RecoveryCodeCard code={recoveryCode} onDone={() => setRecoveryCode(null)} />
       ) : null}
-      <TwoFactorCard />
+      {/* The TOTP protects the password sign-in only: no option for a Google-only account. */}
+      {step.passwordAccount ? <TwoFactorCard /> : null}
       <DeviceRequestsCard onChanged={() => setDevicesKey(k => k + 1)} />
       <DevicesCard refreshKey={devicesKey} />
       {step.passwordAccount ? <PasswordCard onRecoveryCode={setRecoveryCode} /> : null}

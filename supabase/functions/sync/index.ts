@@ -1,7 +1,8 @@
 /**
  * Moni sync API (Supabase Edge Function). Every request needs:
  *   - `Authorization: Bearer <Supabase access token>` of a signed-in user, at level aal2 if the user has a
- *     verified second factor (TOTP), aal1 otherwise (2FA is optional, docs/SECURITE.md);
+ *     verified second factor (TOTP) and signed in with the password (not with Google: `amr` claim), aal1
+ *     otherwise (2FA is optional and protects the password sign-in, docs/SECURITE.md);
  *   - for device routes, `x-moni-device-token`: the session the device opened by signing a challenge.
  * The rules live in server/sync-core (copied to _shared/moni by scripts/sync-edge-shared.mjs).
  *
@@ -93,14 +94,22 @@ const json = (status: number, body: unknown, cors: Record<string, string>) =>
   });
 
 /** The signed-in user and the level of their session (the second factor is checked by the caller). */
-async function userOf(request: Request): Promise<{ userId: string; aal: 'aal1' | 'aal2' } | null> {
+async function userOf(
+  request: Request,
+): Promise<{ userId: string; aal: 'aal1' | 'aal2'; amr: unknown } | null> {
   const header = request.headers.get('authorization') ?? '';
   if (!header.startsWith('Bearer ')) return null;
   const { data, error } = await auth.getClaims(header.slice(7));
   if (error || !data?.claims) return null;
-  const { sub, aal, role } = data.claims as { sub?: string; aal?: string; role?: string };
+  const { sub, aal, role, amr } = data.claims as {
+    sub?: string;
+    aal?: string;
+    role?: string;
+    amr?: unknown;
+  };
   if (role !== 'authenticated' || !sub || (aal !== 'aal1' && aal !== 'aal2')) return null;
-  return { userId: sub, aal };
+  // amr: sign-in methods of the session; a Google session is not asked for the TOTP (secondFactor.ts).
+  return { userId: sub, aal, amr };
 }
 
 Deno.serve(async request => {
@@ -123,7 +132,7 @@ Deno.serve(async request => {
   const path = incoming.pathname.replace(/^\/(functions\/v1\/)?sync/, '') || '/';
 
   try {
-    if (!(await security.allows(userId, user.aal, path))) {
+    if (!(await security.allows(userId, user.aal, path, user.amr))) {
       return reply(401, { error: 'unauthorized', detail: 'second factor required' });
     }
   } catch {

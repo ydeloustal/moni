@@ -2,7 +2,7 @@
  * The account sync seen from the app:
  * - set-up after sign-in, without manual step: first device → the account is created (the local budget is
  *   version 1); new device of an email account → it joins with the password (sealed recovery key); otherwise
- *   a request to another device (6-digit code), the recovery code, or the QR code;
+ *   the recovery code, or as a last resort a request to another device (6-digit code);
  * - the sync itself, which merges the server's budget into the local one;
  * - devices (list, revocation), recovery code renewal, password change, sign-out.
  *
@@ -348,7 +348,12 @@ export async function incomingDeviceRequests(): Promise<IncomingDeviceRequest[]>
 export const approveDeviceRequest = (id: string) => sync().approveDeviceRequest(id);
 export const declineDeviceRequest = (id: string) => sync().declineDeviceRequest(id);
 
-/** New device: the QR code to show to a device already in the account (advanced). */
+/*
+ * QR pairing (SYNC_PROTOCOLE § 9.2): no longer used by any screen since 15/12/2026, the QR code is for the
+ * no-account mode only (docs/ARCHITECTURE_CLES_COMPTE.md § 4.4). Kept, tested, for one version, then removed.
+ */
+
+/** New device: the QR code to show to a device already in the account. Unused by the UI. */
 export async function createPairingOffer(): Promise<string> {
   const user = await signedInUser();
   if (!user) throw new Error('Signed out.');
@@ -356,13 +361,13 @@ export async function createPairingOffer(): Promise<string> {
   await assertBudgetSettled(user.id);
   return sync().createPairingOffer();
 }
-/** New device: "paired" once the other device approved. */
+/** New device: "paired" once the other device approved. Unused by the UI (QR pairing). */
 export async function completePairing(): Promise<'paired' | 'waiting'> {
   const result = await sync().completePairing();
   if (result === 'paired') await afterJoin();
   return result;
 }
-/** Device already in the account: adds the device whose QR code was scanned. */
+/** Device already in the account: adds the device whose QR code was scanned. Unused by the UI. */
 export const approvePairing = (offer: string) => sync().approvePairing(offer);
 
 /* ---------- devices and keys (Security page) ---------- */
