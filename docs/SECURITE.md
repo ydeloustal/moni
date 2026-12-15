@@ -10,22 +10,33 @@ révocation). Complète [SYNC_PROTOCOLE.md](SYNC_PROTOCOLE.md) (le format chiffr
 Le compte est **facultatif** : sans compte, rien ne sort de l'appareil. Avec un compte, le budget est chiffré
 sur l'appareil avant tout envoi ; le serveur (Supabase, Paris) ne garde que des objets chiffrés.
 
-| Secret                                  | Où il vit                                                   | Qui peut l'utiliser               |
-| --------------------------------------- | ----------------------------------------------------------- | --------------------------------- |
-| Budget en clair                         | L'appareil (SQLite, IndexedDB sur le Web)                   | L'appareil                        |
-| Clés de données (une par époque)        | Trousseau de l'appareil ; serveur sous forme d'enveloppes   | Les appareils membres de l'époque |
-| Clés de l'appareil (signature, échange) | Trousseau (iOS/Android : « cet appareil seulement »)        | L'appareil                        |
-| Mot de passe                            | **Nulle part** : seulement saisi                            | L'utilisateur                     |
-| `authSecret` (dérivé du mot de passe)   | Supabase (haché par bcrypt)                                 | Supabase Auth, pour la connexion  |
-| `wrapKey` (dérivée du mot de passe)     | **Mémoire** de l'appareil, le temps de rejoindre la synchro | L'appareil                        |
-| Clé de secours `RK` (code de secours)   | Papier de l'utilisateur ; serveur **scellée par `wrapKey`** | Qui a le code, ou le mot de passe |
-| Session Supabase                        | Trousseau (Web : stockage du navigateur)                    | L'appareil connecté               |
-| Facteur TOTP (si activé)                | Supabase et l'application d'authentification                | L'utilisateur                     |
-| Codes de récupération 2FA               | Papier de l'utilisateur ; serveur : empreintes SHA-256      | Qui a un code (une fois)          |
+| Secret                                  | Où il vit                                                                                                                               | Qui peut l'utiliser                                |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| Budget en clair                         | L'appareil (SQLite, IndexedDB sur le Web)                                                                                               | L'appareil                                         |
+| Clés de données (une par époque)        | Trousseau de l'appareil ; serveur sous forme d'enveloppes                                                                               | Les appareils membres de l'époque                  |
+| Clés de l'appareil (signature, échange) | Trousseau (iOS/Android : « cet appareil seulement »)                                                                                    | L'appareil                                         |
+| Mot de passe                            | **Nulle part** : seulement saisi                                                                                                        | L'utilisateur                                      |
+| `authSecret` (dérivé du mot de passe)   | Supabase (haché par bcrypt)                                                                                                             | Supabase Auth, pour la connexion                   |
+| `wrapKey` (dérivée du mot de passe)     | **Mémoire** de l'appareil, le temps de rejoindre la synchro                                                                             | L'appareil                                         |
+| Clé de secours `RK` (code de secours)   | Papier ; **trousseau de chaque appareil lié** (depuis le 15/12/2026) ; serveur scellée par `wrapKey` et partagée sous la clé de données | Qui a le code, le mot de passe, ou un appareil lié |
+| Session Supabase                        | Trousseau (Web : stockage du navigateur)                                                                                                | L'appareil connecté                                |
+| Facteur TOTP (si activé)                | Supabase et l'application d'authentification                                                                                            | L'utilisateur                                      |
+| Codes de récupération 2FA               | Papier de l'utilisateur ; serveur : empreintes SHA-256                                                                                  | Qui a un code (une fois)                           |
 
 ## 2. Décisions de cette refonte
 
 ### 2.1 Double authentification facultative
+
+> **15/12/2026** : le TOTP protège **la connexion par mot de passe** seulement. Le serveur exige `aal2` si un
+> facteur TOTP vérifié existe **et** que la session ne vient pas uniquement de Google : revendication `amr` du
+> jeton Supabase (`[{ method, timestamp }]`, méthodes `password`, `oauth`, `otp`, `recovery`, `totp`…). Seule
+> une session dont toutes les méthodes de premier facteur sont `oauth` est exemptée ; mot de passe, code par
+> e-mail (« Mot de passe oublié »), méthode inconnue ou `amr` absent : le code est exigé (règle commune
+> `src/features/sync/domain/secondFactor.ts`, serveur et app). L'app ne demande jamais le TOTP après Google et
+> n'affiche pas l'option aux comptes sans identité e-mail. **Aucun facteur n'est retiré** : celui d'un compte
+> Google reste en base, non exigé. **Comptes mixtes** (e-mail + Google) : TOTP exigé pour la connexion par
+> mot de passe, pas pour la connexion Google, dont les protections propres s'appliquent (un attaquant qui
+> tient le compte Google contourne donc le TOTP de Moni : c'est le choix assumé).
 
 - Nouveaux comptes : pas de TOTP. Elle s'active et se désactive dans **Réglages → Sécurité** ; la désactiver
   exige une session `aal2` (le code de l'application), comme Supabase l'impose.
@@ -70,6 +81,25 @@ ne seront récupérables qu'avec le code de secours. Un départ qui se termine e
 après l'oubli des clés (le stockage vu par l'ancien client est fermé), et les écritures de l'état de synchro
 sont faites une à une, sans jamais reprendre une déclaration, une clé ou une version déjà enregistrée.
 L'état de synchro est lié à l'utilisateur : celui d'un autre utilisateur n'est jamais réutilisé.
+
+### 2.3 bis Clé de secours sur les appareils (15/12/2026)
+
+Chaque appareil lié garde `RK` dans son trousseau (Web : stockage du site), comme ses autres clés
+(SYNC_PROTOCOLE § 17). Les autres appareils l'apprennent d'un bloc chiffré sous la clé de données de l'époque,
+que seuls les appareils actifs ouvrent. Effets :
+
+- reposer le bloc scellé (mot de passe oublié, compte ancien) ne change plus le code de secours ;
+- le kit de secours se réaffiche (« Voir mon kit de secours », après le mot de passe pour un compte e-mail, le
+  code Moni ou le verrouillage du téléphone sinon ; un appareil sans aucun verrouillage n'a rien à vérifier) ;
+- **nouveau modèle de menace** : un appareil compromis donne `RK`, donc un nouvel appareil (avec la session
+  Supabase de l'utilisateur) et la lecture du budget ; c'était déjà le cas pour ses clés de données.
+  **Le retrait d'un appareil remplace `RK`** dans le même envoi (`REVOKE_DEVICE` + `CHANGE_RECOVERY` +
+  rotation, bloc scellé refait avec le mot de passe, exigé pour un compte e-mail) : l'ancienne `RK` ne signe
+  plus rien et n'ouvre rien de nouveau (testé). Conséquence : chaque retrait invalide le kit papier ; le
+  nouveau kit est proposé aussitôt et reste consultable ;
+- appareils liés avant : ils apprennent `RK` (bloc partagé ou bloc scellé) ou, à défaut, la remplacent une
+  seule fois, uniquement quand toutes les serrures peuvent être refaites (§ 17.4) ;
+- le départ volontaire (déconnexion) efface `RK` de l'appareil sans la remplacer.
 
 ### 2.4 À qui appartient le budget local
 
@@ -132,11 +162,12 @@ Pour chaque menace : ce qui protège, ce qui reste possible.
 
 ### 3.3 Appareil compromis (logiciel malveillant, appareil déverrouillé entre de mauvaises mains)
 
-- **Reste possible** : tout ce que l'appareil peut faire. Les clés sont lues en mémoire JavaScript pour signer
+- **Reste possible** : tout ce que l'appareil peut faire, y compris lire `RK` (depuis le 15/12/2026) et
+  afficher le kit si le verrouillage est contourné. Les clés sont lues en mémoire JavaScript pour signer
   (pas de clés liées au matériel, SYNC_PROTOCOLE § 3). Le verrouillage par code protège l'accès à l'interface,
   pas contre un logiciel qui lit la mémoire.
-- **Réponse** : depuis un autre appareil, retirer l'appareil (nouvelle clé de données), changer le mot de passe
-  et le code de secours.
+- **Réponse** : depuis un autre appareil, retirer l'appareil (nouvelle clé de données **et** nouvelle clé de
+  secours, dans le même envoi), puis changer le mot de passe.
 - **Limite** : ce que l'appareil a déjà lu reste lu.
 
 ### 3.4 Serveur compromis (ou hébergeur malhonnête)
@@ -157,7 +188,7 @@ Pour chaque menace : ce qui protège, ce qui reste possible.
 - **Protège** : trousseau « cet appareil seulement » (exclu des sauvegardes iOS), verrouillage de l'app,
   verrouillage du téléphone.
 - **Retrouver son budget** : sur un autre appareil, se connecter avec le mot de passe (ajout automatique), ou
-  le code de secours, ou une autorisation depuis un autre appareil encore en main.
+  le kit de secours ; en dernier recours, une autorisation depuis un autre appareil encore en main.
 - **2FA sur le téléphone perdu** : un code de récupération 2FA.
 - **Couper l'accès** : retirer le téléphone de la liste des appareils depuis un autre appareil.
 
@@ -197,7 +228,8 @@ Pour chaque menace : ce qui protège, ce qui reste possible.
 
 ### 3.8 Récupération frauduleuse
 
-- **Code de secours volé** : il suffit, avec la session de l'utilisateur, pour ajouter un appareil. Le délai et
+- **Code de secours volé** : il suffit, avec la session de l'utilisateur, pour ajouter un appareil (comme un
+  appareil lié volé, qui garde `RK`). Le délai et
   l'alerte prévus (SYNC_PROTOCOLE § 9.3) **ne sont pas faits** : l'appareil ajouté est visible dans la liste,
   rien de plus. Remède : créer un nouveau code de secours (l'ancien n'ouvre plus rien).
 - **Codes de récupération 2FA volés** : ils retirent la 2FA, mais il faut encore le mot de passe.
@@ -233,6 +265,11 @@ Pour chaque menace : ce qui protège, ce qui reste possible.
 9. Limites de débit : celles de Supabase seulement (connexion, e-mails) ; aucune sur les routes de la fonction.
 10. Changer d'adresse e-mail n'est pas proposé (le sel des clés en dépend).
 11. Le cache « a un facteur TOTP » (10 s) laisse une courte fenêtre après l'activation de la 2FA.
+12. Le TOTP de Moni ne protège pas une connexion Google (§ 2.1), même sur un compte mixte.
+13. `RK` sur chaque appareil lié (§ 2.3 bis) : chaque retrait d'appareil remplace le kit de secours papier.
+14. Web : `RK` dans le stockage du site, comme les autres clés (§ 3.6).
+15. Transfert QR local réservé au mode sans compte (pas connecté ou build sans comptes) ; l'export `.moni`
+    reste pour tous.
 
 ## 5. Tests
 
@@ -241,7 +278,11 @@ Pour chaque menace : ce qui protège, ce qui reste possible.
 - `server/sync-dev/__tests__/security.test.ts` : scellement, changement de mot de passe, mot de passe oublié,
   migration, révocation (l'appareil retiré ne déchiffre plus), départ, code de secours pendant une rotation en
   attente, demandes d'appareil (expirée après approbation, abandon, réponses simultanées) et attaques.
-- `server/sync-core/__tests__/accountSecurity.test.ts` : 2FA facultative, codes de récupération.
+- `server/sync-core/__tests__/accountSecurity.test.ts` : 2FA facultative, session Google (`amr`) exemptée,
+  mot de passe et cas douteux non, codes de récupération ; `src/features/sync/domain/__tests__/secondFactor.test.ts`.
+- `server/sync-dev/__tests__/recoveryKey.test.ts` : `RK` gardée et partagée, apprise par un appareil approuvé,
+  migration (une seule rotation, jamais sans le mot de passe quand il faut resceller), retrait (ancienne `RK`
+  refusée et sans effet) ; `src/features/sync/domain/crypto/__tests__/recoveryShare.test.ts`.
 - `src/features/account/__tests__/` : connexion (seules des valeurs `Mn1-…` partent, même refusées),
   propriétaire du budget local (choix fusionner / remplacer / annuler), « Remplacer » avec le vrai stockage
   (deux copies successives gardées et restaurables, ajout sans suppression sur un appareil lié, saisies gardées), rafraîchissement de jeton sans réponse avec le vrai
