@@ -41,6 +41,7 @@ import { confirmPassword, signOut as closeSession, unlockWithPassword } from './
 import { hasAccountSyncEngine, requestAccountSync } from '../sync/accountSync';
 import { markAppliedBySync } from '../sync/syncOrigin';
 import { deviceSyncStore } from './deviceSyncStore';
+import { markKitNoted } from './kitReminder';
 import { passwordSession } from './passwordSession';
 
 const store = deviceSyncStore(repository);
@@ -237,6 +238,7 @@ export async function setUpSync(choice?: BudgetChoice): Promise<SyncSetup> {
       );
       // Version 1 is the local budget itself: nothing left to adopt.
       await store.setAdoptBase(null);
+      await markKitNoted(false);
       return { kind: 'ready', recoveryCode };
     } catch (error) {
       // Another device of the same user created the account meanwhile: join it instead.
@@ -300,6 +302,7 @@ async function settleRecoveryKey(
     if (outcome.state === 'ok' || outcome.state === 'rotated') recoveryKeySettled = true;
     if (outcome.state !== 'rotated') return null;
     syncAfterChange();
+    await markKitNoted(false);
     return outcome.recoveryCode;
   } catch {
     return null;
@@ -415,9 +418,10 @@ export async function listDevices(): Promise<DeviceInfo[]> {
 
 /**
  * Revokes a device, then writes the budget with the new key at once. The removed device knew the recovery
- * key: it is replaced with all its locks in the same operation, so an email account gives its password
- * (checked through authSecret) to seal the new key; a Google-only account confirms with the app unlock (UI).
- * Returns the new recovery code, to offer (it can be shown again later).
+ * key: it is replaced in the same operation. Never blocked by the password (E1): with it (email account),
+ * the new key is sealed for the password sign-in at once; without it, the password seal is deleted and put
+ * back automatically the next time the password is typed (setUpSync → ensureRecoveryKey). The screen
+ * confirms first (password or app unlock). Returns the new recovery code, to offer.
  */
 export async function revokeDevice(
   deviceId: string,
@@ -425,14 +429,30 @@ export async function revokeDevice(
 ): Promise<{ recoveryCode: string }> {
   const user = await signedInUser();
   if (!user) throw new Error('Signed out.');
-  let sealWith: Uint8Array | undefined;
-  if (await isPasswordAccount()) {
-    if (!password) throw new Error('Password required to remove a device of an email account.');
-    sealWith = (await unlockWithPassword(user.email, password)).wrapKey;
-  }
+  const sealWith = password ? (await unlockWithPassword(user.email, password)).wrapKey : undefined;
   const result = await sync().revokeDevice(deviceId, sealWith ? { sealWith } : {});
   syncAfterChange();
+  await markKitNoted(false);
   return result;
+}
+
+/**
+ * After « Mot de passe oublié » from Security (still signed in): the new password puts the password seal
+ * back (same recovery key when this device knows it). Returns a new recovery code only if it had to change.
+ */
+export async function repairPasswordLock(): Promise<{ recoveryCode?: string }> {
+  const user = await signedInUser();
+  const keys = user ? passwordSession.keysFor(user.email) : null;
+  if (!keys || !(await store.loadDevice())) return {};
+  const outcome = await sync().ensureRecoveryKey({
+    wrapKey: keys.wrapKey,
+    passwordAccount: true,
+    mayRotate: true,
+  });
+  if (outcome.state !== 'rotated') return {};
+  syncAfterChange();
+  await markKitNoted(false);
+  return { recoveryCode: outcome.recoveryCode };
 }
 
 /**
@@ -466,6 +486,7 @@ export async function renewRecoveryCode(password?: string): Promise<{ recoveryCo
   const keys = password ? await unlockWithPassword(user.email, password) : null;
   const result = await sync().changeRecovery(keys ? { sealWith: keys.wrapKey } : {});
   syncAfterChange();
+  await markKitNoted(false);
   return result;
 }
 
@@ -577,12 +598,15 @@ export async function deleteAccount(password?: string): Promise<void> {
 }
 
 /** Forgets the link on this device only (after a revocation, or before signing in as someone else). */
+export { isKitNoted, markKitNoted } from './kitReminder';
+
 export async function forgetThisDevice(): Promise<void> {
   // The running client can no longer write: nothing comes back after the forget (F2).
   fence.open = false;
   fence = { open: true };
   client = null;
   recoveryKeySettled = false;
+  await markKitNoted(false);
   await store.forget();
 }
 

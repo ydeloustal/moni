@@ -90,11 +90,19 @@ que seuls les appareils actifs ouvrent. Effets :
 
 - reposer le bloc scellé (mot de passe oublié, compte ancien) ne change plus le code de secours ;
 - le kit de secours se réaffiche (« Voir mon kit de secours », après le mot de passe pour un compte e-mail, le
-  code Moni ou le verrouillage du téléphone sinon ; un appareil sans aucun verrouillage n'a rien à vérifier) ;
+  code Moni ou le verrouillage du téléphone sinon ; un téléphone sans aucun verrouillage n'a rien à vérifier ;
+  une vérification qui échoue ou plante vaut refus ; sur le Web sans code Moni, il faut d'abord en définir
+  un) ;
+- compte uniquement Google : rappel insistant, non bloquant, de noter le kit (création, migration, retrait),
+  jusqu'à « Je l'ai noté » ;
 - **nouveau modèle de menace** : un appareil compromis donne `RK`, donc un nouvel appareil (avec la session
   Supabase de l'utilisateur) et la lecture du budget ; c'était déjà le cas pour ses clés de données.
   **Le retrait d'un appareil remplace `RK`** dans le même envoi (`REVOKE_DEVICE` + `CHANGE_RECOVERY` +
-  rotation, bloc scellé refait avec le mot de passe, exigé pour un compte e-mail) : l'ancienne `RK` ne signe
+  rotation). **Jamais bloqué par le mot de passe** (audit, E1) : avec lui, le bloc scellé est refait ; sans
+  lui, il est **supprimé** (il contiendrait l'ancienne `RK`) et reposé automatiquement à la prochaine saisie
+  du mot de passe (ou par « Mot de passe oublié » dans Sécurité, sans déconnexion). Entre-temps, un nouvel
+  appareil passe par le kit de secours. Les écritures du bloc scellé sont conditionnelles à la tête du
+  journal (M1) : un bloc préparé avant un retrait est refusé (409) puis refait sur la nouvelle clé : l'ancienne `RK` ne signe
   plus rien et n'ouvre rien de nouveau (testé). Conséquence : chaque retrait invalide le kit papier ; le
   nouveau kit est proposé aussitôt et reste consultable ;
 - appareils liés avant : ils apprennent `RK` (bloc partagé ou bloc scellé) ou, à défaut, la remplacent une

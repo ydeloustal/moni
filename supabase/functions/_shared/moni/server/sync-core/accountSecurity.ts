@@ -147,7 +147,24 @@ export function createAccountSecurity(options: AccountSecurityOptions) {
     return null;
   }
 
-  return { allows, handle, hasSecondFactor, forget: (userId: string) => cache.delete(userId) };
+  /**
+   * M2: a session exempted from the TOTP because it was opened with Google (aal1, amr "oauth") on an
+   * account that has a TOTP factor gets no password seal: whoever takes over the mailbox, then a Google
+   * account linked to it, would otherwise get the seal without the second factor and attack the password
+   * offline. Such a session still syncs (the devices' own keys), it only cannot read the seal.
+   */
+  async function withholdsSeal(userId: string, aal: AssuranceLevel, amr?: unknown) {
+    if (aal === 'aal2' || totpAppliesTo(amr)) return false;
+    return hasSecondFactor(userId);
+  }
+
+  return {
+    allows,
+    handle,
+    hasSecondFactor,
+    withholdsSeal,
+    forget: (userId: string) => cache.delete(userId),
+  };
 }
 
 export type AccountSecurity = ReturnType<typeof createAccountSecurity>;

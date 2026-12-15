@@ -96,6 +96,19 @@ describe('optional second factor', () => {
     expect(factors.get('u')).toEqual(['f1']);
   });
 
+  it('withholds the password seal from a Google session that skipped an existing TOTP (M2)', async () => {
+    const { security, factors } = setup();
+    const google = [{ method: 'oauth', timestamp: 1 }];
+    expect(await security.withholdsSeal('u', 'aal1', google)).toBe(false);
+    factors.set('u', ['f1']);
+    security.forget('u');
+    expect(await security.withholdsSeal('u', 'aal1', google)).toBe(true);
+    expect(await security.withholdsSeal('u', 'aal2', google)).toBe(false);
+    expect(await security.withholdsSeal('u', 'aal1', [{ method: 'password', timestamp: 1 }])).toBe(
+      false,
+    );
+  });
+
   it('caches the answer for a few seconds only', async () => {
     const { security, factors, lookups, advance } = setup();
     await security.allows('u', 'aal1', '/x');

@@ -84,6 +84,11 @@ export interface SyncHandlerOptions {
 /** Who is calling, as established by the caller before the request reaches the handler. */
 export interface RequestContext {
   userId?: string;
+  /**
+   * The caller's session may not read the password seal (Google session exempted from the TOTP of an
+   * account that has one, accountSecurity.withholdsSeal): it is answered as withheld.
+   */
+  withholdSeal?: boolean;
 }
 
 class HttpError extends Error {
@@ -332,7 +337,7 @@ export function createSyncHandler(options: SyncHandlerOptions) {
   }
 
   /** A signed-in user's own account, so that a new device can choose between creating and recovering. */
-  async function accountStatus(userId: string | null) {
+  async function accountStatus(userId: string | null, withholdSeal = false) {
     if (!userId) throw new HttpError(403, 'forbidden', 'needs a signed-in user');
     const accountId = await repo.accountIdForUser(userId);
     const account = accountId ? await load(accountId, userId) : null;
@@ -343,7 +348,9 @@ export function createSyncHandler(options: SyncHandlerOptions) {
       accountId: account.id,
       logHead: logHeadOf(account.logState),
       statements: account.log.map(encodeBinary),
-      recoverySeal: account.recoverySeal ? encodeBinary(account.recoverySeal) : null,
+      recoverySeal:
+        account.recoverySeal && !withholdSeal ? encodeBinary(account.recoverySeal) : null,
+      ...(withholdSeal ? { sealWithheld: true } : {}),
     });
   }
 
@@ -680,10 +687,18 @@ export function createSyncHandler(options: SyncHandlerOptions) {
   }
 
   async function putRecoverySeal(account: LoadedAccount, body: Record<string, unknown>) {
-    if (account.logState.rotationPending) {
+    // Conditional on the log head (M1): a seal prepared before a recovery change (revocation meanwhile)
+    // would hold the old key; it is refused, the device reads the log again.
+    const expected = decodeLogHead(body.expectedHead);
+    const state = account.logState;
+    const moved = () => new HttpError(409, 'conflict', 'log moved', { logHead: logHeadOf(state) });
+    if (expected.seq !== state.head.seq || !equalBytes(expected.hash, state.head.hash))
+      throw moved();
+    if (state.rotationPending) {
       throw new HttpError(409, 'conflict', 'recovery change in progress');
     }
-    await repo.setRecoverySeal(account.id, decodeSeal(body.seal, account.id));
+    const seal = decodeSeal(body.seal, account.id);
+    if (!(await repo.setRecoverySeal(account.id, state.head.seq, seal))) throw moved();
     return ok({ saved: true });
   }
 
@@ -813,7 +828,9 @@ export function createSyncHandler(options: SyncHandlerOptions) {
     const userId = userOf(context);
 
     if (key === `POST ${ROUTES.createAccount}`) return createAccount(body, userId);
-    if (key === `GET ${ROUTES.accountStatus}`) return accountStatus(userId);
+    if (key === `GET ${ROUTES.accountStatus}`) {
+      return accountStatus(userId, context.withholdSeal === true);
+    }
     if (key === `POST ${ROUTES.challenge}`) return challenge(body, userId);
     if (key === `POST ${ROUTES.session}`) return session(body, userId);
     if (key === `POST ${ROUTES.recovery}`) return recover(body, userId);
@@ -845,7 +862,9 @@ export function createSyncHandler(options: SyncHandlerOptions) {
       // Both locks of the recovery key the account's devices may have to read or put back.
       return ok({
         share: account.recoveryShare ? encodeBinary(account.recoveryShare) : null,
-        seal: account.recoverySeal ? encodeBinary(account.recoverySeal) : null,
+        seal:
+          account.recoverySeal && !context.withholdSeal ? encodeBinary(account.recoverySeal) : null,
+        ...(context.withholdSeal ? { sealWithheld: true } : {}),
       });
     }
     if (key === `POST ${ROUTES.recoveryShare}`) return putRecoveryShare(account, body);

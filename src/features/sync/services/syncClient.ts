@@ -746,8 +746,14 @@ export function createSyncClient(options: SyncClientOptions) {
     state: DeviceLogState,
     sealWith: Uint8Array | undefined,
     before: StatementBody[] = [],
+    /**
+     * Revocation (E1): never blocked by the password. Without it, the password seal, which would hold the
+     * old key, is deleted in the same append; ensureRecoveryKey seals the new key again the next time the
+     * password is typed.
+     */
+    dropSealWithoutPassword = false,
   ): Promise<{ recoveryCode: string }> {
-    await checkSealKept(token, sealWith);
+    if (!dropSealWithoutPassword) await checkSealKept(token, sealWith);
     const recoveryKey = random(KEY_LENGTH);
     const recovery = deriveRecoveryKeys(recoveryKey);
     await rotate(
@@ -831,6 +837,7 @@ export function createSyncClient(options: SyncClientOptions) {
             await api.putRecoverySeal(
               token,
               encodeBinary(sealFor(device.accountId, recoveryKey, options.wrapKey)),
+              { seq: state.head.seq, hash: bytesToHex(state.head.hash) },
             );
           }
           return { state: 'ok' };
@@ -1055,22 +1062,30 @@ export function createSyncClient(options: SyncClientOptions) {
       oldWrapKey: Uint8Array,
       newWrapKey: Uint8Array,
     ): Promise<{ recoveryCode: string } | null> {
-      const device = await linked();
-      const current = await api.accountStatus();
-      if (!current) throw new SyncClientError('no-account');
-      const kept = recoveryKeyInForce(
-        device.recoveryKey,
-        replayDeviceLog(current.statements.map(st => decodeBinary(st, 'statement'))),
+      const start = await linked();
+      // Read and written against the same log head (M1): a revocation in between makes the server
+      // refuse the seal (409), and the whole step runs again on the new recovery key.
+      const result = await withSession(start, token =>
+        withFreshLog(token, start, async (fresh, freshState) => {
+          const { device, state } = await completeRotation(token, fresh, freshState);
+          const { seal: sealText } = await api.recoveryLocks(token);
+          const seal = sealText ? decodeBinary(sealText, 'recovery seal', 1024) : null;
+          const recoveryKey =
+            recoveryKeyInForce(device.recoveryKey, state) ??
+            (seal ? openSealed(device, state, seal, oldWrapKey) : null);
+          if (recoveryKey) {
+            await api.putRecoverySeal(
+              token,
+              encodeBinary(sealFor(device.accountId, recoveryKey, newWrapKey)),
+              { seq: state.head.seq, hash: bytesToHex(state.head.hash) },
+            );
+            return 'sealed' as const;
+          }
+          if (seal && openSealed(device, state, seal, newWrapKey)) return 'sealed' as const;
+          return 'unknown' as const;
+        }),
       );
-      const opened = openSeal(current, oldWrapKey);
-      const recoveryKey = kept ?? (opened.state === 'ok' ? opened.recoveryKey : undefined);
-      if (recoveryKey) {
-        const seal = sealFor(device.accountId, recoveryKey, newWrapKey);
-        await withSession(device, token => api.putRecoverySeal(token, encodeBinary(seal)));
-        return null;
-      }
-      if (openSeal(current, newWrapKey).state === 'ok') return null;
-      return changeRecoveryKey(newWrapKey);
+      return result === 'sealed' ? null : changeRecoveryKey(newWrapKey);
     },
 
     /** New recovery code: the old one stops working (its wraps are no longer served). Shown once. */
@@ -1079,9 +1094,10 @@ export function createSyncClient(options: SyncClientOptions) {
 
     /**
      * Removes a device from the account (SYNC_PROTOCOLE § 9.4, § 17): REVOKE_DEVICE + CHANGE_RECOVERY +
-     * ROTATE_EPOCH in one append. The removed device knew the recovery key: it is replaced with all its
-     * locks (password seal with `sealWith`, required when the account has one; block shared with the
-     * remaining devices; this device's copy). The server refuses the device at once; it never receives the
+     * ROTATE_EPOCH in one append. The removed device knew the recovery key: it is replaced with its locks
+     * (block shared with the remaining devices; this device's copy; the password seal with `sealWith`).
+     * Never blocked by the password: without `sealWith`, the seal (which would hold the old key) is deleted,
+     * and put back by ensureRecoveryKey the next time the password is typed. The server refuses the device at once; it never receives the
      * new data key, and its old recovery key no longer signs nor opens anything. Returns the new recovery
      * code, to offer once (it can be shown again later).
      */
@@ -1097,9 +1113,14 @@ export function createSyncClient(options: SyncClientOptions) {
       return withSession(start, token =>
         withFreshLog(token, start, async (device, state) => {
           if (!state.devices[deviceId]?.active) throw new SyncClientError('not-added');
-          return replaceRecoveryKey(token, device, state, options.sealWith, [
-            { kind: 'revoke-device', deviceId: target },
-          ]);
+          return replaceRecoveryKey(
+            token,
+            device,
+            state,
+            options.sealWith,
+            [{ kind: 'revoke-device', deviceId: target }],
+            true,
+          );
         }),
       );
     },

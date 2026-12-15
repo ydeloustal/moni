@@ -386,8 +386,10 @@ describe('device removal', () => {
     mockStore.loadDevice.mockResolvedValue(linked);
     mockUnlock.mockResolvedValue(keys);
     mockClient.revokeDevice.mockResolvedValue({ recoveryCode: 'NEW' });
-    await expect(service.revokeDevice('d2')).rejects.toThrow('Password required');
-    expect(mockClient.revokeDevice).not.toHaveBeenCalled();
+    // Never blocked by the password (E1): without it, the client drops the stale seal.
+    expect(await service.revokeDevice('d2')).toEqual({ recoveryCode: 'NEW' });
+    expect(mockClient.revokeDevice).toHaveBeenLastCalledWith('d2', {});
+    expect(mockUnlock).not.toHaveBeenCalled();
     expect(await service.revokeDevice('d2', 'Fictif-2026')).toEqual({ recoveryCode: 'NEW' });
     expect(mockUnlock).toHaveBeenCalledWith('a@moni.test', 'Fictif-2026');
     expect(mockClient.revokeDevice).toHaveBeenCalledWith('d2', { sealWith: keys.wrapKey });

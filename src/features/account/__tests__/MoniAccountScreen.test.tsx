@@ -55,6 +55,12 @@ jest.mock('../services/syncService', () => ({
   isLastDevice: jest.fn(),
 }));
 
+const mockKit = { noted: true };
+jest.mock('../services/kitReminder', () => ({
+  isKitNoted: async () => mockKit.noted,
+  markKitNoted: async (noted: boolean) => void (mockKit.noted = noted),
+}));
+
 const mocked = <T,>(fn: T) => fn as unknown as jest.Mock;
 const signedIn = { kind: 'signed-in', email: 'a@moni.test', userId: 'u1', passwordAccount: true };
 
@@ -65,6 +71,28 @@ beforeEach(() => {
 });
 
 describe('Moni account screen', () => {
+  it('reminds a Google account to note its kit until confirmed, without blocking (M3)', async () => {
+    mockKit.noted = false;
+    mocked(auth.currentStep).mockResolvedValue({ ...signedIn, passwordAccount: false });
+    mocked(sync.setUpSync).mockResolvedValue({ kind: 'ready', recoveryCode: 'ABCD-EFGH-IJKL' });
+    await renderWithProviders(<MoniAccountScreen />);
+    // Creation: the kit is shown above the panel, which stays usable.
+    expect(await screen.findByTestId('recovery-code')).toBeTruthy();
+    expect(screen.getByText('Synchronisation activée')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('recovery-code-done'));
+    expect(mockKit.noted).toBe(true);
+    expect(screen.queryByText('Note ton kit de secours')).toBeNull();
+  });
+
+  it('keeps reminding while the kit is not confirmed', async () => {
+    mockKit.noted = false;
+    mocked(auth.currentStep).mockResolvedValue({ ...signedIn, passwordAccount: false });
+    mocked(sync.setUpSync).mockResolvedValue({ kind: 'ready' });
+    await renderWithProviders(<MoniAccountScreen />);
+    expect(await screen.findByText('Note ton kit de secours')).toBeTruthy();
+    mockKit.noted = true;
+  });
+
   it('signs in without second factor and sets up the sync on its own', async () => {
     mocked(auth.currentStep).mockResolvedValue({ kind: 'signed-out' });
     mocked(auth.signIn).mockResolvedValue(signedIn);

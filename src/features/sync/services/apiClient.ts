@@ -21,6 +21,7 @@ import {
   type DeviceRequestStatus,
   type RecoveryBody,
   type RecoveryShareBody,
+  type LogHead,
   type SessionBody,
   deviceRequestPath,
 } from '../domain/api';
@@ -168,8 +169,13 @@ export function createApiClient(transport: SyncTransport) {
       const r = await call({ method: 'GET', path: `${ROUTES.versions}/${number}`, token });
       return str(r.version, 'version');
     },
-    async putRecoverySeal(token: string, seal: string | null) {
-      await call({ method: 'POST', path: ROUTES.recoverySeal, token, body: { seal } });
+    async putRecoverySeal(token: string, seal: string | null, expectedHead: LogHead) {
+      await call({
+        method: 'POST',
+        path: ROUTES.recoverySeal,
+        token,
+        body: { seal, expectedHead },
+      });
     },
     /**
      * The account's shared recovery key (§ 17) and password seal (§ 15). `seal` is undefined when the server
@@ -182,7 +188,8 @@ export function createApiClient(transport: SyncTransport) {
         const r = await call({ method: 'GET', path: ROUTES.recoveryShare, token });
         return {
           share: nullableStr(r.share, 'recovery share'),
-          seal: nullableStr(r.seal, 'recovery seal'),
+          // Withheld from this session (Google, TOTP not given): whether a seal exists is not known.
+          seal: r.sealWithheld === true ? undefined : nullableStr(r.seal, 'recovery seal'),
         };
       } catch (error) {
         if (error instanceof SyncApiError && error.status === 404) {

@@ -100,6 +100,7 @@ export function DevicesCard({
             {device.thisDevice ? null : removing === device.deviceId ? (
               <ConfirmIdentity
                 passwordAccount={passwordAccount}
+                passwordOptional
                 label="Retirer cet appareil"
                 busy={busy}
                 onConfirmed={password => void removeConfirmed(device.deviceId, password)}

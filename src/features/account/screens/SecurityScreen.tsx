@@ -11,6 +11,8 @@ import { space } from '@/theme';
 import { DeviceRequestsCard } from '../components/DeviceRequestsCard';
 import { ConfirmIdentity } from '../components/ConfirmIdentity';
 import { DevicesCard } from '../components/DevicesCard';
+import { ForgotPasswordCard } from '../components/ForgotPasswordCard';
+import { KitReminder } from '../components/KitReminder';
 import { PasswordCard } from '../components/PasswordCard';
 import { RecoveryCodeCard } from '../components/RecoveryCodeCard';
 import { TwoFactorCard } from '../components/TwoFactorCard';
@@ -121,12 +123,18 @@ function AccountSecurity() {
         onRecoveryCode={renewedCode}
       />
       {step.passwordAccount ? <PasswordCard onRecoveryCode={renewedCode} /> : null}
+      {step.passwordAccount ? (
+        <ForgotPasswordCard email={step.email} onRecoveryCode={renewedCode} />
+      ) : null}
       {linked ? (
         <Card
           title="Kit de secours"
           subtitle="Ton code de secours permet de retrouver ton budget sans aucun de tes appareils. Tu peux le revoir ici ; perdu, ou vu par quelqu’un d’autre ? Remplace-le."
         >
           <Stack gap={space.sm}>
+            {step.passwordAccount || recoveryCode || showing ? null : (
+              <KitReminder refreshKey={recoveryCode} onShow={() => setShowing(true)} />
+            )}
             {showing ? (
               <ConfirmIdentity
                 passwordAccount={step.passwordAccount === true}

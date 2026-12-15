@@ -170,6 +170,12 @@ Deno.serve(async request => {
     token: request.headers.get('x-moni-device-token') ?? undefined,
     body,
   };
-  const result = await sync.handle(apiRequest, { userId });
+  let withholdSeal: boolean;
+  try {
+    withholdSeal = await security.withholdsSeal(userId, user.aal, user.amr);
+  } catch {
+    return reply(503, { error: 'bad-request', detail: 'auth unavailable' });
+  }
+  const result = await sync.handle(apiRequest, { userId, withholdSeal });
   return reply(result.status, result.body);
 });

@@ -106,7 +106,12 @@ export interface SyncRepository {
   saveSession(key: string, session: StoredSession): Promise<void>;
   getSession(key: string): Promise<StoredSession | null>;
   deleteSession(key: string): Promise<void>;
-  setRecoverySeal(accountId: string, seal: Uint8Array | null): Promise<void>;
+  /** False, with nothing written, when the log head is no longer `expectedSeq` (a recovery change meanwhile). */
+  setRecoverySeal(
+    accountId: string,
+    expectedSeq: number,
+    seal: Uint8Array | null,
+  ): Promise<boolean>;
   /** False, with nothing written, when the log head is no longer `expectedSeq` (a rotation meanwhile). */
   setRecoveryShare(accountId: string, expectedSeq: number, share: Uint8Array): Promise<boolean>;
   saveDeviceRequest(request: StoredDeviceRequest): Promise<void>;

@@ -713,8 +713,8 @@ Dans l'ordre, sans jamais affaiblir une serrure :
    nouveau bloc partagé dans le même envoi), **seulement** si toutes les serrures peuvent être refaites : avec
    le mot de passe en mémoire pour un compte e-mail ou dès qu'un bloc scellé existe ; à l'ouverture du compte
    pour un compte sans mot de passe. Sans mot de passe alors qu'il en faut un : rien n'est fait. Le client
-   refuse aussi toute rotation de `RK` sans `sealWith` quand le serveur garde un bloc scellé
-   (`needs-password`) : une serrure mot de passe ne disparaît jamais, et ne pointe jamais vers une ancienne
+   refuse aussi toute rotation de `RK` de migration ou de renouvellement sans `sealWith` quand le serveur garde
+   (ou cache) un bloc scellé (`needs-password`) ; seul le retrait d'appareil peut le supprimer (§ 17.5) : une serrure mot de passe ne disparaît jamais, et ne pointe jamais vers une ancienne
    `RK`. Les autres appareils apprennent la nouvelle `RK` du bloc partagé : pas de rotations en cascade.
    La vérification en arrière-plan (synchro) n'en fait jamais : un nouveau kit n'est créé que là où il peut
    être proposé (écran du compte), sans bloquer.
@@ -722,7 +722,11 @@ Dans l'ordre, sans jamais affaiblir une serrure :
 ### 17.5 Retrait d'un appareil
 
 L'appareil retiré connaissait `RK` : `REVOKE_DEVICE` + `CHANGE_RECOVERY` + `ROTATE_EPOCH` dans un seul ajout,
-avec le bloc scellé refait (mot de passe exigé pour un compte e-mail) et le bloc partagé sous la nouvelle clé.
+avec le bloc partagé sous la nouvelle clé et, si le mot de passe est donné, le bloc scellé refait. **Jamais
+bloqué par le mot de passe** : sans lui, le bloc scellé est supprimé dans le même ajout et reposé par
+`ensureRecoveryKey` à la prochaine saisie du mot de passe. `POST /v0/recovery-seal` exige `expectedHead` et
+n'écrit que si le journal n'a pas bougé (écriture conditionnelle sur `log_seq`). Une session Google exemptée
+du TOTP d'un compte qui en a un ne reçoit pas le bloc scellé (`sealWithheld`).
 Testé (`server/sync-dev/__tests__/recoveryKey.test.ts`, e2e) : l'appareil retiré, avec l'ancienne `RK`, ne
 peut plus se réajouter (`RECOVERY_ADD_DEVICE` signé par l'ancienne clé refusé par le client et par le
 serveur), n'ouvre ni l'enveloppe de secours ni le bloc partagé de la nouvelle époque ; l'appareil restant

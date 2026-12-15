@@ -17,6 +17,11 @@ jest.mock('@/features/lock/services/lockService', () => ({
   hasPin: () => mockLock.hasPin(),
   checkPin: (pin: string) => mockLock.checkPin(pin),
 }));
+const mockKit = { noted: false };
+jest.mock('../services/kitReminder', () => ({
+  isKitNoted: async () => mockKit.noted,
+  markKitNoted: async (noted: boolean) => void (mockKit.noted = noted),
+}));
 jest.mock('@/features/lock/services/biometrics', () => ({
   confirmDeviceOwner: (reason: string) => mockLock.owner(reason),
 }));
@@ -25,6 +30,9 @@ jest.mock('../services/authService', () => ({
   ReauthenticationNeeded: class ReauthenticationNeeded extends Error {},
   currentStep: jest.fn(),
   confirmPassword: jest.fn(),
+  requestPasswordReset: jest.fn(),
+  resetPassword: jest.fn(),
+  strongEnough: (p: string) => p.length >= 10,
   twoFactorStatus: jest.fn(),
   startTotpSetup: jest.fn(),
   finishTotpSetup: jest.fn(),
@@ -39,6 +47,7 @@ jest.mock('../services/syncService', () => ({
   listDevices: jest.fn(),
   revokeDevice: jest.fn(),
   recoveryKit: jest.fn(),
+  repairPasswordLock: jest.fn(),
   renewRecoveryCode: jest.fn(),
   resealAfterPasswordChange: jest.fn(),
   incomingDeviceRequests: jest.fn(),
@@ -53,6 +62,7 @@ const day = Date.UTC(2026, 11, 14);
 beforeEach(() => {
   jest.clearAllMocks();
   mockLock.hasPin.mockResolvedValue(false);
+  mockKit.noted = false;
   mockLock.owner.mockResolvedValue('ok');
   mocked(auth.currentStep).mockResolvedValue(signedIn);
   mocked(auth.twoFactorStatus).mockResolvedValue({ enabled: false, recoveryCodesLeft: 0 });
@@ -85,13 +95,68 @@ describe('Security page', () => {
     await fireEvent.press(await screen.findByTestId('confirm-accept'));
     expect(sync.revokeDevice).not.toHaveBeenCalled();
     await fireEvent.changeText(
-      await screen.findByLabelText('Ton mot de passe, pour confirmer'),
+      await screen.findByLabelText('Ton mot de passe (facultatif)'),
       'Fictif-2026',
     );
     await fireEvent.press(screen.getByTestId('identity-confirm'));
     await waitFor(() => expect(sync.revokeDevice).toHaveBeenCalledWith('bb', 'Fictif-2026'));
     expect(await screen.findByText('Ton nouveau kit de secours')).toBeTruthy();
     expect(screen.getByTestId('recovery-code')).toHaveTextContent('NEWC ODE1');
+  });
+
+  it('removing a device is never blocked by the password (E1)', async () => {
+    mocked(sync.revokeDevice).mockResolvedValue({ recoveryCode: 'NEWC-ODE1' });
+    await renderWithProviders(<SecurityScreen />);
+    await fireEvent.press((await screen.findAllByTestId('device-revoke'))[0]);
+    await fireEvent.press(await screen.findByTestId('confirm-accept'));
+    await screen.findByLabelText('Ton mot de passe (facultatif)');
+    await fireEvent.press(screen.getByTestId('identity-confirm'));
+    await waitFor(() => expect(sync.revokeDevice).toHaveBeenCalledWith('bb', undefined));
+    expect(await screen.findByText('Ton nouveau kit de secours')).toBeTruthy();
+  });
+
+  it('reminds a Google-only account to note its kit until « Je l’ai noté » (M3)', async () => {
+    mocked(auth.currentStep).mockResolvedValue({ ...signedIn, passwordAccount: false });
+    mocked(sync.recoveryKit).mockResolvedValue('KITC-ODE2');
+    await renderWithProviders(<SecurityScreen />);
+    expect(await screen.findByText('Note ton kit de secours')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('kit-reminder-show'));
+    await fireEvent.press(await screen.findByTestId('identity-confirm'));
+    await fireEvent.press(await screen.findByTestId('recovery-code-done'));
+    await waitFor(() => expect(screen.queryByText('Note ton kit de secours')).toBeNull());
+    expect(mockKit.noted).toBe(true);
+  });
+
+  it('an email account resets its password from Security, without signing out (E1)', async () => {
+    mocked(auth.requestPasswordReset).mockResolvedValue(undefined);
+    mocked(auth.resetPassword).mockResolvedValue(signedIn);
+    mocked(sync.repairPasswordLock).mockResolvedValue({});
+    await renderWithProviders(<SecurityScreen />);
+    await fireEvent.press(await screen.findByTestId('forgot-send'));
+    expect(auth.requestPasswordReset).toHaveBeenCalledWith('a@moni.test');
+    await fireEvent.changeText(await screen.findByLabelText('Code reçu par e-mail'), '123456');
+    await fireEvent.changeText(screen.getAllByLabelText('Nouveau mot de passe')[1], 'Nouveau-2027');
+    await fireEvent.press(screen.getByTestId('forgot-reset'));
+    await waitFor(() => expect(sync.repairPasswordLock).toHaveBeenCalled());
+    expect(auth.resetPassword).toHaveBeenCalledWith('a@moni.test', '123456', 'Nouveau-2027');
+    expect(await screen.findByText(/Nouveau mot de passe enregistré/)).toBeTruthy();
+  });
+
+  it('on the Web, a Google-only account must set a Moni code before seeing its kit (F1)', async () => {
+    const { Platform } = jest.requireActual('react-native');
+    const os = Platform.OS;
+    Platform.OS = 'web';
+    try {
+      mocked(auth.currentStep).mockResolvedValue({ ...signedIn, passwordAccount: false });
+      await renderWithProviders(<SecurityScreen />);
+      await fireEvent.press(await screen.findByTestId('recovery-kit-show'));
+      await fireEvent.press(await screen.findByTestId('identity-confirm'));
+      expect(await screen.findByText(/Définis d’abord un code Moni/)).toBeTruthy();
+      expect(sync.recoveryKit).not.toHaveBeenCalled();
+      expect(mockLock.owner).not.toHaveBeenCalled();
+    } finally {
+      Platform.OS = os;
+    }
   });
 
   it('a Google-only account confirms a removal with the Moni PIN', async () => {

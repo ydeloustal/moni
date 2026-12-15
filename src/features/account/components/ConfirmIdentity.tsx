@@ -5,6 +5,7 @@
  *   (biometrics or passcode). A device with no lock at all has nothing to check: the button confirms.
  */
 import { useEffect, useState } from 'react';
+import { Platform } from 'react-native';
 import { AppText, Banner, Button, Stack, TextField } from '@/components';
 import { confirmDeviceOwner } from '@/features/lock/services/biometrics';
 import { checkPin, hasPin } from '@/features/lock/services/lockService';
@@ -12,12 +13,15 @@ import { space } from '@/theme';
 
 export function ConfirmIdentity({
   passwordAccount,
+  passwordOptional = false,
   label,
   busy = false,
   onConfirmed,
   onCancel,
 }: {
   passwordAccount: boolean;
+  /** The password may be left empty (removing a device: never blocked by the password). */
+  passwordOptional?: boolean;
   /** Label of the button that confirms (« Afficher », « Retirer »). */
   label: string;
   busy?: boolean;
@@ -43,7 +47,7 @@ export function ConfirmIdentity({
   async function confirm() {
     setError(null);
     if (passwordAccount) {
-      onConfirmed(secret);
+      onConfirmed(secret || undefined);
       return;
     }
     if (pin) {
@@ -59,6 +63,11 @@ export function ConfirmIdentity({
       }
       return;
     }
+    if (Platform.OS === 'web') {
+      // No system lock reachable from a page: a Moni code is required first (F1).
+      setError('Définis d’abord un code Moni (Sécurité → Verrouillage), puis réessaie.');
+      return;
+    }
     const result = await confirmDeviceOwner('Confirmer que c’est bien toi');
     if (result === 'failed') setError('Confirmation annulée ou refusée.');
     else onConfirmed();
@@ -69,7 +78,14 @@ export function ConfirmIdentity({
     <Stack gap={space.sm}>
       {passwordAccount ? (
         <TextField
-          label="Ton mot de passe, pour confirmer"
+          label={
+            passwordOptional ? 'Ton mot de passe (facultatif)' : 'Ton mot de passe, pour confirmer'
+          }
+          hint={
+            passwordOptional
+              ? 'Sans lui, la connexion par mot de passe sur un nouvel appareil sera réactivée la prochaine fois que tu le saisiras.'
+              : undefined
+          }
           value={secret}
           onChangeText={setSecret}
           secureTextEntry
@@ -95,7 +111,7 @@ export function ConfirmIdentity({
         kind="primary"
         label={label}
         busy={busy}
-        disabled={(passwordAccount || pin) && secret.length === 0}
+        disabled={((passwordAccount && !passwordOptional) || pin === true) && secret.length === 0}
         onPress={() => void confirm()}
         testID="identity-confirm"
       />

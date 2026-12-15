@@ -21,7 +21,11 @@ import {
   deriveRecoveryKeys,
   encodeRecoveryCode,
 } from '@/features/sync/domain/crypto/recoveryCode';
-import { openRecoveryShare, parseRecoveryShare } from '@/features/sync/domain/crypto/recoveryShare';
+import {
+  openRecoveryShare,
+  parseRecoveryShare,
+  sealRecoveryShare,
+} from '@/features/sync/domain/crypto/recoveryShare';
 import { ZERO_ID } from '@/features/sync/domain/crypto/format';
 import { createSyncClient, DRAFT_PROTOCOL_ACK } from '@/features/sync/services/syncClient';
 import { memorySyncStore, type SyncStore } from '@/features/sync/services/syncStore';
@@ -240,12 +244,59 @@ describe('revocation replaces the recovery key', () => {
     return { ...ctx, wrapKey, phone, tablet, thief, thiefDevice, oldCode };
   }
 
-  it('needs the password on an email account; nothing changes without it', async () => {
-    const { server, phone, thiefDevice } = await threeDevices();
+  it('without the password: never blocked; the stale seal is deleted, then repaired', async () => {
+    const { server, client, wrapKey, phone, tablet, thiefDevice, oldCode } = await threeDevices();
     const id = bytesToHex(thiefDevice.record.deviceId);
-    await expect(phone.revokeDevice(id)).rejects.toMatchObject({ code: 'needs-password' });
-    expect(account(server).logState.devices[id].active).toBe(true);
-    expect(account(server).logState.epoch).toBe(1);
+    const { recoveryCode } = await phone.revokeDevice(id);
+    const after = account(server).logState;
+    expect(after.devices[id].active).toBe(false);
+    expect(after).toMatchObject({ epoch: 2, rotationPending: false });
+    expect(recoveryCode).not.toBe(oldCode);
+    expect(after.recovery.signPublic).toEqual(
+      deriveRecoveryKeys(decodeRecoveryCode(recoveryCode)).signPublic,
+    );
+    expect(account(server).recoverySeal).toBeNull();
+    expect(parseRecoveryShare(account(server).recoveryShare!).epoch).toBe(2);
+    expect(await client(66).joinWithPassword(wrapKey)).toBe('no-seal');
+
+    // Next time the password is typed (tablet): the seal is put back on the new key, same code.
+    expect(
+      await tablet.ensureRecoveryKey({ wrapKey, passwordAccount: true, mayRotate: true }),
+    ).toEqual({ state: 'ok' });
+    expect(account(server).logState.epoch).toBe(2);
+    const laptop = client(67);
+    expect(await laptop.joinWithPassword(wrapKey)).toBe('joined');
+    expect(await laptop.recoveryCode()).toBe(recoveryCode);
+  });
+
+  it('a seal prepared before a revocation is refused (409) and redone on the new key', async () => {
+    const { server, client, wrapKey, phone, thiefDevice } = await threeDevices();
+    const next = await keys('Nouveau-2027');
+    let revokeFirst = true;
+    const racing: SyncTransport = async request => {
+      if (request.path === '/v0/recovery-seal' && revokeFirst) {
+        revokeFirst = false;
+        await phone.revokeDevice(bytesToHex(thiefDevice.record.deviceId), { sealWith: wrapKey });
+      }
+      return roundTrip(await server.handle(roundTrip(request), { userId: 'alice' }));
+    };
+    const tabletStore = memorySyncStore();
+    const tabletClient = createSyncClient({
+      transport: racing,
+      store: tabletStore,
+      serverId: SERVER_ID,
+      random: seededRandom(70),
+      now: () => Date.UTC(2026, 11, 15, 9),
+      acknowledge: DRAFT_PROTOCOL_ACK,
+    });
+    await tabletClient.joinWithPassword(wrapKey);
+    revokeFirst = true;
+    expect(await tabletClient.resealRecovery(wrapKey, next.wrapKey)).toBeNull();
+    expect(account(server).logState.epoch).toBe(2);
+    // The seal holds the key in force (the one replaced by the revocation).
+    const laptop = client(71);
+    expect(await laptop.joinWithPassword(next.wrapKey)).toBe('joined');
+    expect(await laptop.recoveryCode()).toBe(await phone.recoveryCode());
   });
 
   it('the removed device, with the old key, can neither come back nor open anything new', async () => {
@@ -343,5 +394,50 @@ describe('revocation replaces the recovery key', () => {
     const { recoveryCode } = await phone.revokeDevice(id);
     expect(account(server).recoverySeal).toBeNull();
     expect(await phone.recoveryCode()).toBe(recoveryCode);
+  });
+});
+
+describe('blocks the server could replay or hand out', () => {
+  it('a valid shared block holding a key that is not in force is ignored (F5)', async () => {
+    const { server, client } = setup();
+    const phoneStore = memorySyncStore();
+    const phone = client(11, phoneStore);
+    await phone.createAccount(fictitiousBudget(TODAY));
+    const laptop = client(22);
+    await approve(phone, laptop);
+    const { accountId, dataKeys } = (await phoneStore.loadDevice())!;
+    // Well formed, opens with the epoch's data key, but holds another key than the log's.
+    account(server).recoveryShare = sealRecoveryShare({
+      accountId,
+      epoch: 1,
+      dataKey: dataKeys[1],
+      recoveryKey: seededRandom(99)(32),
+      nonce: seededRandom(98)(12),
+    });
+    expect(await laptop.ensureRecoveryKey({ passwordAccount: false, mayRotate: false })).toEqual({
+      state: 'waiting',
+    });
+    expect(await laptop.recoveryCode()).toBeNull();
+    expect(account(server).logState.epoch).toBe(1);
+  });
+
+  it('a Google session exempted from the TOTP gets no password seal (M2)', async () => {
+    const { server, client } = setup();
+    const { wrapKey } = await keys('Fictif-2026');
+    await client(11).createAccount(fictitiousBudget(TODAY), { sealWith: wrapKey });
+    const google: SyncTransport = async request =>
+      roundTrip(await server.handle(roundTrip(request), { userId: 'alice', withholdSeal: true }));
+    const status = await google({ method: 'GET', path: '/v0/accounts/mine' });
+    expect(status.body).toMatchObject({ recoverySeal: null, sealWithheld: true });
+    const viaGoogle = createSyncClient({
+      transport: google,
+      store: memorySyncStore(),
+      serverId: SERVER_ID,
+      random: seededRandom(30),
+      now: () => Date.UTC(2026, 11, 15, 9),
+      acknowledge: DRAFT_PROTOCOL_ACK,
+    });
+    expect(await viaGoogle.joinWithPassword(wrapKey)).toBe('no-seal');
+    expect(account(server).recoverySeal).not.toBeNull();
   });
 });

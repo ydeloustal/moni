@@ -122,9 +122,11 @@ export function memoryRepository(): SyncRepository & { store: MemoryStore } {
     async deleteSession(key) {
       store.sessions.delete(key);
     },
-    async setRecoverySeal(accountId, seal) {
+    async setRecoverySeal(accountId, expectedSeq, seal) {
       const account = store.accounts.get(accountId);
-      if (account) account.recoverySeal = seal;
+      if (!account || account.logState.head.seq !== expectedSeq) return false;
+      account.recoverySeal = seal;
+      return true;
     },
     async setRecoveryShare(accountId, expectedSeq, share) {
       const account = store.accounts.get(accountId);

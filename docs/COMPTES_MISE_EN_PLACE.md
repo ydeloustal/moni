@@ -153,7 +153,9 @@ Voir [ARCHITECTURE_CLES_COMPTE.md](ARCHITECTURE_CLES_COMPTE.md), SYNC_PROTOCOLE 
 § 2.3 bis. Testé contre la stack locale (`npm run supabase:e2e`, dont une session Google simulée : jeton de la
 même session, `amr` = `oauth`, signé HS256 avec le secret JWT **local**).
 
-Ordre, **serveur avant l'app** :
+**Ordre obligatoire : 1. migration, 2. fonction, 3. app.** La fonction lit la nouvelle colonne (elle
+échouerait sans la migration) ; l'app appelle les nouvelles routes et envoie `expectedHead` avec le bloc
+scellé (refusé par l'ancienne fonction). Ne jamais publier l'app avant la fonction.
 
 1. **Migration** `20261215200000_recovery_share.sql` (additive : colonne `sync.accounts.recovery_share`) :
    `npx supabase db push`. Retour arrière : `alter table sync.accounts drop column if exists recovery_share;`
@@ -162,9 +164,8 @@ Ordre, **serveur avant l'app** :
    Elle lit désormais `amr` : une session Google n'a plus besoin du TOTP. Aucun facteur n'est supprimé (la
    proposition prévoyait de retirer les TOTP des comptes uniquement Google : **non fait**, on ne retire aucune
    protection ; ils restent en base, non exigés).
-3. **App** : nouveau build bêta. Une app nouvelle face à une fonction ancienne : le partage de la clé de
-   secours est ignoré, et tout remplacement de la clé de secours sans mot de passe est refusé par prudence
-   (retrait d'appareil d'un compte Google bloqué) : d'où l'ordre ci-dessus.
+3. **App** : nouveau build bêta, seulement après la fonction (sinon : partage de la clé de secours ignoré,
+   changement de mot de passe en échec sur `recovery-seal`).
 
 **Migration des appareils déjà liés** (automatique, rien à faire par l'utilisateur) :
 
@@ -177,8 +178,10 @@ Ordre, **serveur avant l'app** :
 
 **Changements visibles** : plus de QR dans les écrans du compte ; transfert QR (Réglages → Mes données)
 seulement sans compte connecté ; « Je n'arrive pas à retrouver mes données » mène à l'autorisation par un
-autre appareil ; Réglages → Sécurité → « Voir mon kit de secours » ; retirer un appareil demande le mot de
-passe (compte e-mail) ou le déverrouillage de l'app, et remplace le code de secours. À annoncer aux
+autre appareil ; Réglages → Sécurité → « Voir mon kit de secours » et « Mot de passe oublié » (sans
+déconnexion) ; retirer un appareil se confirme (mot de passe facultatif pour un compte e-mail : sans lui, la
+connexion par mot de passe d'un nouvel appareil revient à la prochaine saisie) et remplace le code de
+secours ; rappel de noter le kit pour les comptes Google. À annoncer aux
 bêta-testeurs : leur code de secours papier peut changer une fois (migration) puis à chaque retrait.
 
 ## Limites connues

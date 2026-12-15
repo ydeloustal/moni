@@ -32,6 +32,7 @@ import {
 } from '../services/syncService';
 import { DeviceRequestsCard } from './DeviceRequestsCard';
 import { JoinCard } from './JoinCard';
+import { KitReminder } from './KitReminder';
 import { RecoveryCodeCard } from './RecoveryCodeCard';
 import { describeError, useAction } from './useAction';
 
@@ -221,6 +222,7 @@ export function SyncPanel({
             onPress={() => router.push('/security')}
           />
         </Card>
+        {passwordAccount || recoveryCode ? null : <KitReminder refreshKey={recoveryCode} />}
         <DeviceRequestsCard onChanged={start} />
       </>
     );

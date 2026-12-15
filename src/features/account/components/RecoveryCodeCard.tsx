@@ -5,6 +5,7 @@
  */
 import { AppText, Button, Card, Stack } from '@/components';
 import { space } from '@/theme';
+import { markKitNoted } from '../services/kitReminder';
 
 export function RecoveryCodeCard({
   code,
@@ -36,7 +37,12 @@ export function RecoveryCodeCard({
           Note-le sur papier ou dans un gestionnaire de mots de passe. Tu pourras le revoir depuis
           un appareil connecté : Réglages → Sécurité → Voir mon kit de secours.
         </AppText>
-        <Button kind="primary" label="Je l’ai noté" onPress={onDone} testID="recovery-code-done" />
+        <Button
+          kind="primary"
+          label="Je l’ai noté"
+          onPress={() => void markKitNoted(true).then(onDone)}
+          testID="recovery-code-done"
+        />
       </Stack>
     </Card>
   );

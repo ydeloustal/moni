@@ -226,14 +226,18 @@ async function main() {
 
   // Revocation: the laptop is removed, the data key AND the recovery key change, its sessions fall.
   const laptopId = ((await laptop.status()) as { deviceId: string }).deviceId;
-  let needsPassword = false;
-  try {
-    await phone.revokeDevice(laptopId);
-  } catch (error) {
-    needsPassword = (error as { code?: string }).code === 'needs-password';
-  }
-  check(needsPassword, 'removing a device of an email account needs the password (seal redone)');
-  const revoked = await phone.revokeDevice(laptopId, { sealWith: keys.wrapKey });
+  // Never blocked by the password (E1): the stale seal is deleted, then put back with the password.
+  const revoked = await phone.revokeDevice(laptopId);
+  const sealAfter = psql(
+    `select recovery_seal is null from sync.accounts where user_id = '${userId}'`,
+  ).trim();
+  check(sealAfter === 't', 'a removal without the password deletes the stale seal');
+  const repaired = await phone.ensureRecoveryKey({
+    wrapKey: keys.wrapKey,
+    passwordAccount: true,
+    mayRotate: true,
+  });
+  check(repaired.state === 'ok', 'the password typed again puts the seal back, same new key');
   let laptopOldKeyRefused = false;
   try {
     await device(env, await signedInUser(env, email, keys.authSecret)).restoreWithRecoveryCode(
@@ -311,6 +315,13 @@ async function main() {
   check(
     (await callWithToken(env, asPassword, '/v0/accounts/mine')) === 401,
     'the same session signed in with the password is (amr password)',
+  );
+  const googleView = await fetch(`${env.FUNCTIONS_URL}/sync/v0/accounts/mine`, {
+    headers: { apikey: env.PUBLISHABLE_KEY ?? env.ANON_KEY, authorization: `Bearer ${asGoogle}` },
+  }).then(r => r.json());
+  check(
+    googleView.recoverySeal === null && googleView.sealWithheld === true,
+    'but it does not receive the password seal (M2)',
   );
   const factors = await admin.auth.admin.mfa.listFactors({ userId });
   check(factors.data?.factors.length === 1, 'the TOTP factor is kept');

@@ -52,6 +52,7 @@ export async function confirmDeviceOwner(reason: string): Promise<'ok' | 'failed
     });
     return result.success ? 'ok' : 'failed';
   } catch {
-    return 'unavailable';
+    // A check that could not run is a failure, never a confirmation (F1).
+    return 'failed';
   }
 }

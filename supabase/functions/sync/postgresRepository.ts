@@ -205,10 +205,13 @@ export function postgresRepository(sql: Sql): SyncRepository {
       await sql`delete from sync.sessions where key = ${key}`;
     },
 
-    async setRecoverySeal(accountId, seal) {
-      await sql`
+    async setRecoverySeal(accountId, expectedSeq, seal) {
+      // Conditional on the log head: a seal of a key replaced meanwhile is never written (M1).
+      const rows = await sql`
         update sync.accounts set recovery_seal = ${seal}, updated_at = now()
-        where id = ${accountId}`;
+        where id = ${accountId} and log_seq = ${expectedSeq}
+        returning id`;
+      return rows.length === 1;
     },
 
     async setRecoveryShare(accountId, expectedSeq, share) {

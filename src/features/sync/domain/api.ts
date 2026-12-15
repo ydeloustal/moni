@@ -178,6 +178,8 @@ export interface AccountStatusResult {
 /** Replaces the recovery seal (device session): after a password change. */
 export interface RecoverySealBody {
   seal: string | null;
+  /** Refused (409) when the log moved since: the key may have changed (revocation meanwhile). */
+  expectedHead: LogHead;
 }
 
 /**
@@ -193,6 +195,8 @@ export interface RecoveryShareResult {
   share: string | null;
   /** The recovery seal (§ 15), as in AccountStatusResult: a device must know whether one exists. */
   seal: string | null;
+  /** True when the seal is withheld from this session (Google session exempted from the TOTP, M2). */
+  sealWithheld?: boolean;
 }
 
 /** A new device asks to join (signed-in user, no device session yet). */
