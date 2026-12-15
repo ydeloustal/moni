@@ -69,6 +69,13 @@ const withTx = (state: BudgetState, id: string, name: string, amount: number) =>
 const keys = (password: string) => derivePasswordKeys('alice@moni.test', password, FAST);
 const account = (server: DevSyncServer) => [...server.store.accounts.values()][0];
 
+/** A device linked before 15/12/2026: it never kept the recovery key, and no block shares it. */
+async function forgetRecoveryKey(server: DevSyncServer, store: SyncStore) {
+  const { recoveryKey: _dropped, ...device } = (await store.loadDevice())!;
+  await store.saveDevice(device);
+  account(server).recoveryShare = null;
+}
+
 describe('recovery key sealed by the password', () => {
   it('lets a new device of the same user join with the password only', async () => {
     const { server, client } = setup();
@@ -119,7 +126,7 @@ describe('recovery key sealed by the password', () => {
     await client(33).restoreWithRecoveryCode(recoveryCode);
   });
 
-  it('after a forgotten password, a linked device seals a NEW recovery key', async () => {
+  it('after a forgotten password, a linked device seals the SAME recovery key again', async () => {
     const { server, client } = setup();
     const old = await keys('Fictif-2026');
     const fresh = await keys('Oublie-2027');
@@ -131,6 +138,24 @@ describe('recovery key sealed by the password', () => {
     const laptop = client(22);
     expect(await laptop.joinWithPassword(fresh.wrapKey)).toBe('stale-seal');
 
+    // The phone keeps the recovery key (§ 17): no new code, no rotation, only a new seal.
+    expect(await phone.ensureRecoverySeal(fresh.wrapKey)).toBeNull();
+    expect(account(server).logState.epoch).toBe(1);
+    expect(await laptop.joinWithPassword(fresh.wrapKey)).toBe('joined');
+    expect((await laptop.sync(null, TODAY)).state).toEqual(budget);
+    await client(45).restoreWithRecoveryCode(recoveryCode);
+  });
+
+  it('after a forgotten password, a device that does not know the key replaces it once', async () => {
+    const { server, client } = setup();
+    const old = await keys('Fictif-2026');
+    const fresh = await keys('Oublie-2027');
+    const phoneStore = memorySyncStore();
+    const phone = client(11, 'alice', phoneStore);
+    const budget = fictitiousBudget(TODAY);
+    const { recoveryCode } = await phone.createAccount(budget, { sealWith: old.wrapKey });
+    await forgetRecoveryKey(server, phoneStore);
+
     const renewed = await phone.ensureRecoverySeal(fresh.wrapKey);
     expect(renewed?.recoveryCode).toMatch(/^([0-9A-Z]{4}-){13}[0-9A-Z]{4}$/);
     expect(renewed?.recoveryCode).not.toBe(recoveryCode);
@@ -140,6 +165,7 @@ describe('recovery key sealed by the password', () => {
     // The phone writes the budget with the new key; the laptop joins with the new password.
     await phone.sync(budget, TODAY);
     expect(parseVersion(account(server).versions.get(2)!).header.epoch).toBe(2);
+    const laptop = client(22);
     expect(await laptop.joinWithPassword(fresh.wrapKey)).toBe('joined');
     expect((await laptop.sync(null, TODAY)).state).toEqual(budget);
 
@@ -161,11 +187,13 @@ describe('recovery key sealed by the password', () => {
   });
 
   it('migrates a linked device of an older account: a new code, then the seal', async () => {
-    const { client } = setup();
+    const { server, client } = setup();
     const { wrapKey } = await keys('Fictif-2026');
-    const phone = client(11);
+    const phoneStore = memorySyncStore();
+    const phone = client(11, 'alice', phoneStore);
     const budget = fictitiousBudget(TODAY);
     await phone.createAccount(budget);
+    await forgetRecoveryKey(server, phoneStore);
     expect(await phone.recoverySealState(wrapKey)).toBe('missing');
     const renewed = await phone.ensureRecoverySeal(wrapKey);
     expect(renewed).not.toBeNull();
@@ -232,7 +260,7 @@ describe('device revocation', () => {
     const tabletId = (await tablet.status()) as { deviceId: string };
     const tabletKeys = (await tabletStore.loadDevice())!;
 
-    await phone.revokeDevice(tabletId.deviceId);
+    await phone.revokeDevice(tabletId.deviceId, { sealWith: wrapKey });
     const written = await phone.sync(withTx(budget, 'p-secret', 'Après retrait', 990), TODAY);
     expect(written).toMatchObject({ uploaded: true });
     const state = account(server).logState;

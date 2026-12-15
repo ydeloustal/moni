@@ -6,13 +6,13 @@ import type { LinkedDevice } from '@/features/sync/services/syncStore';
 import type { BudgetRepository } from '@/services/storage/types';
 import { deviceSyncStore } from '../services/deviceSyncStore';
 
+const mockValues = new Map<string, string>();
 jest.mock('@/services/secure/secureStorage', () => {
-  const values = new Map<string, string>();
   return {
     secureStorage: {
-      get: async (k: string) => values.get(k) ?? null,
-      set: async (k: string, v: string) => void values.set(k, v),
-      remove: async (k: string) => void values.delete(k),
+      get: async (k: string) => mockValues.get(k) ?? null,
+      set: async (k: string, v: string) => void mockValues.set(k, v),
+      remove: async (k: string) => void mockValues.delete(k),
     },
   };
 });
@@ -69,6 +69,23 @@ describe('device sync store', () => {
     expect(await store.budgetOwner()).toBe('bob');
     await repository.clearAll();
     expect(await store.budgetOwner()).toBeNull();
+  });
+
+  it('keeps the recovery key in the keychain only, never forgets it on an older write', async () => {
+    const repository = fakeRepository();
+    const store = deviceSyncStore(repository);
+    await store.claim('alice');
+    const rk = bytes(32, 42);
+    await store.saveDevice(device({ recoveryKey: rk }));
+    expect((await store.loadDevice())?.recoveryKey).toEqual(rk);
+    const encoded = Buffer.from(rk).toString('base64');
+    expect(await repository.readSyncState()).not.toContain(encoded);
+    expect([...mockValues.values()].join()).toContain(encoded);
+    // A write prepared before the key was learned keeps it.
+    await store.saveDevice(device());
+    expect((await store.loadDevice())?.recoveryKey).toEqual(rk);
+    await store.forget();
+    expect([...mockValues.values()].join()).not.toContain(encoded);
   });
 
   it('reads a state saved before budget owners: the budget is its user’s', async () => {

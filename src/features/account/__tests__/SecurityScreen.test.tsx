@@ -12,10 +12,19 @@ jest.mock('@/features/lock/components/LockSettings', () => {
 });
 jest.mock('@/features/transfer/components/QrCode', () => ({ QrCode: () => null }));
 jest.mock('@/services/backend/config', () => ({ accountsEnabled: true, backendConfig: {} }));
+const mockLock = { hasPin: jest.fn(), checkPin: jest.fn(), owner: jest.fn() };
+jest.mock('@/features/lock/services/lockService', () => ({
+  hasPin: () => mockLock.hasPin(),
+  checkPin: (pin: string) => mockLock.checkPin(pin),
+}));
+jest.mock('@/features/lock/services/biometrics', () => ({
+  confirmDeviceOwner: (reason: string) => mockLock.owner(reason),
+}));
 jest.mock('../services/authService', () => ({
   AuthError: class AuthError extends Error {},
   ReauthenticationNeeded: class ReauthenticationNeeded extends Error {},
   currentStep: jest.fn(),
+  confirmPassword: jest.fn(),
   twoFactorStatus: jest.fn(),
   startTotpSetup: jest.fn(),
   finishTotpSetup: jest.fn(),
@@ -29,6 +38,7 @@ jest.mock('../services/syncService', () => ({
   syncStatus: jest.fn(),
   listDevices: jest.fn(),
   revokeDevice: jest.fn(),
+  recoveryKit: jest.fn(),
   renewRecoveryCode: jest.fn(),
   resealAfterPasswordChange: jest.fn(),
   incomingDeviceRequests: jest.fn(),
@@ -42,6 +52,8 @@ const day = Date.UTC(2026, 11, 14);
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockLock.hasPin.mockResolvedValue(false);
+  mockLock.owner.mockResolvedValue('ok');
   mocked(auth.currentStep).mockResolvedValue(signedIn);
   mocked(auth.twoFactorStatus).mockResolvedValue({ enabled: false, recoveryCodesLeft: 0 });
   mocked(sync.syncStatus).mockResolvedValue({ linked: true, devices: 2 });
@@ -62,8 +74,8 @@ describe('Security page', () => {
     expect(screen.queryByText('Appareils')).toBeNull();
   });
 
-  it('lists the devices and removes another one after confirmation', async () => {
-    mocked(sync.revokeDevice).mockResolvedValue(undefined);
+  it('lists the devices; removing one asks the password and offers the new recovery kit', async () => {
+    mocked(sync.revokeDevice).mockResolvedValue({ recoveryCode: 'NEWC-ODE1' });
     await renderWithProviders(<SecurityScreen />);
     expect(await screen.findByText('Cet appareil')).toBeTruthy();
     expect(screen.getByText('1 appareil retiré.')).toBeTruthy();
@@ -71,7 +83,68 @@ describe('Security page', () => {
     expect(revoke).toHaveLength(1);
     await fireEvent.press(revoke[0]);
     await fireEvent.press(await screen.findByTestId('confirm-accept'));
-    await waitFor(() => expect(sync.revokeDevice).toHaveBeenCalledWith('bb'));
+    expect(sync.revokeDevice).not.toHaveBeenCalled();
+    await fireEvent.changeText(
+      await screen.findByLabelText('Ton mot de passe, pour confirmer'),
+      'Fictif-2026',
+    );
+    await fireEvent.press(screen.getByTestId('identity-confirm'));
+    await waitFor(() => expect(sync.revokeDevice).toHaveBeenCalledWith('bb', 'Fictif-2026'));
+    expect(await screen.findByText('Ton nouveau kit de secours')).toBeTruthy();
+    expect(screen.getByTestId('recovery-code')).toHaveTextContent('NEWC ODE1');
+  });
+
+  it('a Google-only account confirms a removal with the Moni PIN', async () => {
+    mocked(auth.currentStep).mockResolvedValue({ ...signedIn, passwordAccount: false });
+    mockLock.hasPin.mockResolvedValue(true);
+    mockLock.checkPin
+      .mockResolvedValueOnce({ ok: false, waitMs: 0, failures: 1 })
+      .mockResolvedValueOnce({ ok: true });
+    mocked(sync.revokeDevice).mockResolvedValue({ recoveryCode: 'NEWC-ODE1' });
+    await renderWithProviders(<SecurityScreen />);
+    await fireEvent.press((await screen.findAllByTestId('device-revoke'))[0]);
+    await fireEvent.press(await screen.findByTestId('confirm-accept'));
+    const field = await screen.findByLabelText('Ton code Moni, pour confirmer');
+    await fireEvent.changeText(field, '000000');
+    await fireEvent.press(screen.getByTestId('identity-confirm'));
+    expect(await screen.findByText('Code incorrect.')).toBeTruthy();
+    expect(sync.revokeDevice).not.toHaveBeenCalled();
+    await fireEvent.changeText(field, '123456');
+    await fireEvent.press(screen.getByTestId('identity-confirm'));
+    await waitFor(() => expect(sync.revokeDevice).toHaveBeenCalledWith('bb', undefined));
+  });
+
+  it('shows the recovery kit again after the password', async () => {
+    mocked(auth.confirmPassword)
+      .mockRejectedValueOnce(new auth.AuthError('Mot de passe incorrect.'))
+      .mockResolvedValue(undefined);
+    mocked(sync.recoveryKit).mockResolvedValue('KITC-ODE2');
+    await renderWithProviders(<SecurityScreen />);
+    await fireEvent.press(await screen.findByTestId('recovery-kit-show'));
+    await fireEvent.changeText(
+      await screen.findByLabelText('Ton mot de passe, pour confirmer'),
+      'faux',
+    );
+    await fireEvent.press(screen.getByTestId('identity-confirm'));
+    expect(await screen.findByText('Mot de passe incorrect.')).toBeTruthy();
+    expect(sync.recoveryKit).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByTestId('identity-confirm'));
+    await waitFor(() => expect(screen.getByTestId('recovery-code')).toHaveTextContent('KITC ODE2'));
+    expect(screen.getByText('Ton kit de secours')).toBeTruthy();
+  });
+
+  it('a Google-only account without a Moni PIN confirms with the phone lock', async () => {
+    mocked(auth.currentStep).mockResolvedValue({ ...signedIn, passwordAccount: false });
+    mockLock.owner.mockResolvedValueOnce('failed').mockResolvedValueOnce('ok');
+    mocked(sync.recoveryKit).mockResolvedValue('KITC-ODE2');
+    await renderWithProviders(<SecurityScreen />);
+    await fireEvent.press(await screen.findByTestId('recovery-kit-show'));
+    await fireEvent.press(await screen.findByTestId('identity-confirm'));
+    expect(await screen.findByText('Confirmation annulée ou refusée.')).toBeTruthy();
+    expect(sync.recoveryKit).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByTestId('identity-confirm'));
+    await waitFor(() => expect(screen.getByTestId('recovery-code')).toHaveTextContent('KITC ODE2'));
+    expect(auth.confirmPassword).not.toHaveBeenCalled();
   });
 
   it('offers no 2FA to an account that only signs in with Google', async () => {

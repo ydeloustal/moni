@@ -18,6 +18,8 @@ export const ObjectType = {
   PairingOffer: 4,
   /** Recovery key sealed with a key derived from the account password (§ 15). */
   RecoverySeal: 5,
+  /** Recovery key shared with the active devices under the data key of an epoch (§ 17). */
+  RecoveryShare: 6,
 } as const;
 export type ObjectTypeCode = (typeof ObjectType)[keyof typeof ObjectType];
 

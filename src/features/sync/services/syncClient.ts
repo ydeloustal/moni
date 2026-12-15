@@ -2,7 +2,8 @@
  * Device side of the sync: Moni account creation, new devices (recovery key sealed by the password, request
  * approved from another device with a 6-digit code, QR pairing, recovery code), sync of the budget
  * (download, three-way merge, upload), and key management (device revocation, data key rotation, new
- * recovery code). Talks to the server through a SyncTransport only and checks every answer
+ * recovery code). Every linked device keeps the account's recovery key RK (§ 17): it puts the locks back
+ * (password seal, block shared with the devices) and shows the recovery kit again; a revocation replaces it. Talks to the server through a SyncTransport only and checks every answer
  * cryptographically (docs/SYNC_PROTOCOLE.md, docs/SYNC_PROTOTYPE.md).
  *
  * PROTOTYPE: format 1 is a draft until its cryptographic review. Not wired to the app; fictitious data only.
@@ -64,6 +65,11 @@ import {
   type RecoveryKeys,
 } from '../domain/crypto/recoveryCode';
 import { openRecoveryKey, sealRecoveryKey } from '../domain/crypto/recoverySeal';
+import {
+  openRecoveryShare,
+  parseRecoveryShare,
+  sealRecoveryShare,
+} from '../domain/crypto/recoveryShare';
 import { mergeStates, same, type MergeConflict } from '../domain/merge';
 import { createApiClient, SyncApiError, type DeviceRequestInfo } from './apiClient';
 import type { LinkedDevice, PendingPairing, SyncStore } from './syncStore';
@@ -100,7 +106,9 @@ export type SyncClientErrorCode =
   | 'wrong-recovery-code'
   | 'invalid-data'
   | 'not-ready'
-  | 'busy';
+  | 'busy'
+  /** Changing the recovery key would drop the password seal: the password is needed (§ 17). */
+  | 'needs-password';
 
 export class SyncClientError extends Error {
   readonly code: SyncClientErrorCode;
@@ -138,6 +146,17 @@ export interface DeviceInfo {
 /** Where a seal stands for a given password key: usable, absent, or made for another password or code. */
 export type RecoverySealState = 'ok' | 'missing' | 'stale' | 'no-account';
 
+/**
+ * After ensureRecoveryKey: this device knows the recovery key in force ('ok'), or had to replace it
+ * ('rotated', with the new code to offer once), or must wait for the password ('needs-password': a lock
+ * could not be put back), or would have to replace it but was not allowed to ('waiting').
+ */
+export type RecoveryKeyOutcome =
+  | { state: 'ok' }
+  | { state: 'rotated'; recoveryCode: string }
+  | { state: 'needs-password' }
+  | { state: 'waiting' };
+
 /** New device waiting for a request: compare `code` on both screens. */
 export type DeviceRequestProgress =
   | { state: 'waiting' }
@@ -161,6 +180,12 @@ const sameRecord = (a: DeviceRecord, b: DeviceRecord) =>
   equalBytes(a.signPublic, b.signPublic) &&
   equalBytes(a.kemPublic, b.kemPublic) &&
   a.maxFormat === b.maxFormat;
+
+/** `key` if it is the recovery key the signed log has in force, null otherwise. */
+function recoveryKeyInForce(key: Uint8Array | undefined, state: DeviceLogState): Uint8Array | null {
+  if (!key) return null;
+  return equalBytes(deriveRecoveryKeys(key).signPublic, state.recovery.signPublic) ? key : null;
+}
 
 export function createSyncClient(options: SyncClientOptions) {
   if (options.acknowledge !== DRAFT_PROTOCOL_ACK) {
@@ -397,6 +422,8 @@ export function createSyncClient(options: SyncClientOptions) {
     state: DeviceLogState,
     before: StatementBody[],
     recoverySeal?: Uint8Array | null,
+    /** The recovery key that `before` puts in force (CHANGE_RECOVERY), kept by this device. */
+    newRecoveryKey?: Uint8Array,
   ): Promise<LinkedDevice> {
     const epoch = state.epoch + 1;
     const dataKey = random(KEY_LENGTH);
@@ -437,6 +464,9 @@ export function createSyncClient(options: SyncClientOptions) {
       ...activeDevices(next).map(r => wrap(RecipientKind.Device, r.deviceId, r.kemPublic)),
       wrap(RecipientKind.Recovery, ZERO_ID, next.recovery.kemPublic),
     ];
+    // The recovery key in force, shared under the new data key: only the devices still active (and the
+    // recovery key itself) can open it (§ 17). Unknown here (device linked before 15/12/2026): no block.
+    const recoveryKey = recoveryKeyInForce(newRecoveryKey ?? device.recoveryKey, next);
     await api.appendLog(token, {
       statements: statements.map(encodeBinary),
       wraps,
@@ -445,8 +475,16 @@ export function createSyncClient(options: SyncClientOptions) {
       ...(recoverySeal === undefined
         ? {}
         : { recoverySeal: recoverySeal ? encodeBinary(recoverySeal) : null }),
+      ...(recoveryKey
+        ? { recoveryShare: encodeBinary(shareFor(device.accountId, epoch, dataKey, recoveryKey)) }
+        : {}),
     });
-    const saved = { ...device, log, dataKeys: { ...device.dataKeys, [epoch]: dataKey } };
+    const saved: LinkedDevice = {
+      ...device,
+      log,
+      dataKeys: { ...device.dataKeys, [epoch]: dataKey },
+      ...(newRecoveryKey ? { recoveryKey: newRecoveryKey } : {}),
+    };
     await store.saveDevice(saved);
     return saved;
   }
@@ -541,7 +579,8 @@ export function createSyncClient(options: SyncClientOptions) {
    * Joins the signed-in user's account with the recovery key (SYNC_PROTOCOLE § 9.3): signs the statement
    * adding this device, then opens the data key wrapped for the recovery key. The key never leaves the device.
    */
-  async function joinWithRecoveryKey(recovery: RecoveryKeys): Promise<{ accountId: string }> {
+  async function joinWithRecoveryKey(recoveryKey: Uint8Array): Promise<{ accountId: string }> {
+    const recovery: RecoveryKeys = deriveRecoveryKeys(recoveryKey);
     if (await store.loadDevice()) throw new SyncClientError('already-linked');
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       const current = await api.accountStatus();
@@ -606,6 +645,8 @@ export function createSyncClient(options: SyncClientOptions) {
         log: nextLog,
         dataKeys,
         synced: null,
+        // Known here (password or recovery code): kept, it is the key in force (checked above).
+        recoveryKey,
       });
       return { accountId: current.accountId };
     }
@@ -637,6 +678,24 @@ export function createSyncClient(options: SyncClientOptions) {
 
   const sealFor = (accountId: Uint8Array, recoveryKey: Uint8Array, wrapKey: Uint8Array) =>
     sealRecoveryKey({ accountId, recoveryKey, wrapKey, nonce: random(NONCE_LENGTH) });
+
+  const shareFor = (
+    accountId: Uint8Array,
+    epoch: number,
+    dataKey: Uint8Array,
+    recoveryKey: Uint8Array,
+  ) => sealRecoveryShare({ accountId, epoch, dataKey, recoveryKey, nonce: random(NONCE_LENGTH) });
+
+  /**
+   * Replacing the recovery key deletes the password seal unless a new one comes with it: refused without
+   * the password key when the account has a seal (or when an older server cannot say), so that no device
+   * ever loses the password sign-in because of a rotation made without the password.
+   */
+  async function checkSealKept(token: string, sealWith: Uint8Array | undefined) {
+    if (sealWith) return;
+    const { seal } = await api.recoveryLocks(token);
+    if (seal !== null) throw new SyncClientError('needs-password');
+  }
 
   /**
    * New device whose request was approved: checks in the signed log that it was added, by the device whose
@@ -676,34 +735,165 @@ export function createSyncClient(options: SyncClientOptions) {
     return 'paired';
   }
 
-  /** New recovery key: CHANGE_RECOVERY + rotation (+ its seal), from a device of the account. */
-  async function changeRecoveryKey(sealWith?: Uint8Array): Promise<{ recoveryCode: string }> {
-    const start = await linked();
+  /**
+   * New recovery key, from a device of the account: `before` (a revocation) + CHANGE_RECOVERY + rotation,
+   * in one append, with every lock of the new key: the password seal (`sealWith`, required when the account
+   * has one), the block shared with the remaining devices, and the key kept by this device (§ 17).
+   */
+  async function replaceRecoveryKey(
+    token: string,
+    device: LinkedDevice,
+    state: DeviceLogState,
+    sealWith: Uint8Array | undefined,
+    before: StatementBody[] = [],
+  ): Promise<{ recoveryCode: string }> {
+    await checkSealKept(token, sealWith);
     const recoveryKey = random(KEY_LENGTH);
     const recovery = deriveRecoveryKeys(recoveryKey);
-    await withSession(start, token =>
-      withFreshLog(token, start, async (fresh, freshState) => {
-        const { device, state } = await completeRotation(token, fresh, freshState);
-        await rotate(
-          token,
-          device,
-          state,
-          [
-            {
-              kind: 'change-recovery',
-              recoverySignPublic: recovery.signPublic,
-              recoveryKemPublic: recovery.kemPublic,
-            },
-          ],
-          sealWith ? sealFor(device.accountId, recoveryKey, sealWith) : null,
-        );
-      }),
+    await rotate(
+      token,
+      device,
+      state,
+      [
+        ...before,
+        {
+          kind: 'change-recovery',
+          recoverySignPublic: recovery.signPublic,
+          recoveryKemPublic: recovery.kemPublic,
+        },
+      ],
+      sealWith ? sealFor(device.accountId, recoveryKey, sealWith) : null,
+      recoveryKey,
     );
     return { recoveryCode: encodeRecoveryCode(recoveryKey) };
   }
 
+  /** New recovery key (CHANGE_RECOVERY + rotation, with its locks), from a device of the account. */
+  async function changeRecoveryKey(sealWith?: Uint8Array): Promise<{ recoveryCode: string }> {
+    const start = await linked();
+    return withSession(start, token =>
+      withFreshLog(token, start, async (fresh, freshState) => {
+        const { device, state } = await completeRotation(token, fresh, freshState);
+        return replaceRecoveryKey(token, device, state, sealWith);
+      }),
+    );
+  }
+
+  /**
+   * Makes sure this linked device knows the recovery key in force and that its locks are in place
+   * (§ 17, docs/ARCHITECTURE_CLES_COMPTE.md § 6), without ever weakening one:
+   * 1. it learns RK from the block shared under a data key it holds, or from the password seal;
+   * 2. knowing RK, it shares it under the current data key and puts the password seal back if it is
+   *    missing or made for another password (no new code: the key does not change);
+   * 3. not knowing RK (device linked before 15/12/2026 on an account no device has migrated yet), it
+   *    replaces it ONCE, only if every lock can be redone in the same append: with `wrapKey` when the
+   *    account has a password seal or is an email account; `mayRotate` false defers it ('waiting').
+   */
+  async function ensureRecoveryKeyOf(options: {
+    wrapKey?: Uint8Array;
+    passwordAccount: boolean;
+    mayRotate: boolean;
+  }): Promise<RecoveryKeyOutcome> {
+    const start = await linked();
+    return withSession(start, token =>
+      withFreshLog(token, start, async (fresh, freshState): Promise<RecoveryKeyOutcome> => {
+        let { device, state } = await completeRotation(token, fresh, freshState);
+        const locks = await api.recoveryLocks(token);
+        const share = locks.share ? decodeBinary(locks.share, 'recovery share', 1024) : null;
+        const seal = locks.seal ? decodeBinary(locks.seal, 'recovery seal', 1024) : null;
+
+        let recoveryKey = recoveryKeyInForce(device.recoveryKey, state);
+        if (!recoveryKey && share) recoveryKey = openShare(device, state, share);
+        if (!recoveryKey && seal && options.wrapKey) {
+          recoveryKey = openSealed(device, state, seal, options.wrapKey);
+        }
+        if (recoveryKey && !equalBytes(recoveryKey, device.recoveryKey ?? new Uint8Array(0))) {
+          device = { ...device, recoveryKey };
+          await store.saveDevice(device);
+        }
+
+        if (recoveryKey) {
+          const shared =
+            share &&
+            parseRecoveryShare(share).epoch === state.epoch &&
+            openShare(device, state, share) !== null;
+          if (!shared) {
+            await api.putRecoveryShare(token, {
+              share: encodeBinary(
+                shareFor(device.accountId, state.epoch, device.dataKeys[state.epoch], recoveryKey),
+              ),
+              expectedHead: { seq: state.head.seq, hash: bytesToHex(state.head.hash) },
+            });
+          }
+          if (options.wrapKey && !(seal && openSealed(device, state, seal, options.wrapKey))) {
+            // Missing (older account) or made for another password (forgotten password): the same key,
+            // sealed again with the password just typed. The recovery code does not change.
+            await api.putRecoverySeal(
+              token,
+              encodeBinary(sealFor(device.accountId, recoveryKey, options.wrapKey)),
+            );
+          }
+          return { state: 'ok' };
+        }
+
+        // RK unknown on this device and nowhere to learn it from: it is replaced once, all locks with it.
+        const sealNeeded = locks.seal !== null || options.passwordAccount;
+        if (sealNeeded && !options.wrapKey) return { state: 'needs-password' };
+        if (!options.mayRotate) return { state: 'waiting' };
+        const { recoveryCode } = await replaceRecoveryKey(token, device, state, options.wrapKey);
+        return { state: 'rotated', recoveryCode };
+      }),
+    );
+  }
+
+  /** Right after a join with the recovery key: its locks, best effort (the join itself succeeded). */
+  async function shareAfterJoin(wrapKey: Uint8Array | undefined): Promise<void> {
+    try {
+      await ensureRecoveryKeyOf({ wrapKey, passwordAccount: false, mayRotate: false });
+    } catch {
+      // Put back at the next set-up (ensureRecoveryKey).
+    }
+  }
+
+  /** RK from the shared block, if this device holds the epoch's data key and RK is the key in force. */
+  function openShare(
+    device: LinkedDevice,
+    state: DeviceLogState,
+    share: Uint8Array,
+  ): Uint8Array | null {
+    try {
+      const { epoch } = parseRecoveryShare(share);
+      const dataKey = device.dataKeys[epoch];
+      if (!dataKey) return null;
+      const key = openRecoveryShare(share, { accountId: device.accountId, dataKey });
+      return recoveryKeyInForce(key, state);
+    } catch {
+      return null;
+    }
+  }
+
+  /** RK from the password seal, if it opens with `wrapKey` and RK is the key in force. */
+  function openSealed(
+    device: LinkedDevice,
+    state: DeviceLogState,
+    seal: Uint8Array,
+    wrapKey: Uint8Array,
+  ): Uint8Array | null {
+    try {
+      return recoveryKeyInForce(
+        openRecoveryKey(seal, { accountId: device.accountId, wrapKey }),
+        state,
+      );
+    } catch {
+      return null;
+    }
+  }
+
   return {
-    /** First device: creates the Moni account. The recovery code is returned once and never stored. */
+    /**
+     * First device: creates the Moni account. The recovery code is returned to show once; the device keeps
+     * the key itself in its secure storage (§ 17), like its other keys.
+     */
     async createAccount(
       initial: BudgetState,
       options: { sealWith?: Uint8Array } = {},
@@ -754,6 +944,7 @@ export function createSyncClient(options: SyncClientOptions) {
         ...(options.sealWith
           ? { recoverySeal: encodeBinary(sealFor(accountId, recoveryKey, options.sealWith)) }
           : {}),
+        recoveryShare: encodeBinary(shareFor(accountId, 1, dataKey, recoveryKey)),
       });
       if (
         created.accountId !== encodeId(accountId) ||
@@ -769,6 +960,7 @@ export function createSyncClient(options: SyncClientOptions) {
         log: [genesis],
         dataKeys: { 1: dataKey },
         synced: { number: 1, hash: version.hash, base: initial, epoch: 1 },
+        recoveryKey,
       });
       return { accountId: encodeId(accountId), recoveryCode: encodeRecoveryCode(recoveryKey) };
     },
@@ -788,26 +980,11 @@ export function createSyncClient(options: SyncClientOptions) {
       } catch {
         throw new SyncClientError('wrong-recovery-code');
       }
-      const joined = await joinWithRecoveryKey(deriveRecoveryKeys(recoveryKey));
-      // The code is known here: the password can seal it again (forgotten password, older account).
-      // Best effort: the join already succeeded and must never fail because of the seal. A rotation left
-      // pending (the last device left) is completed first, since the server refuses a seal meanwhile;
-      // anything still missing is repaired by ensureRecoverySeal at the next set-up.
-      if (options.sealWith) {
-        const sealWith = options.sealWith;
-        try {
-          const start = await linked();
-          await withSession(start, token =>
-            withFreshLog(token, start, async (fresh, freshState) => {
-              const { device } = await completeRotation(token, fresh, freshState);
-              const seal = sealFor(device.accountId, recoveryKey, sealWith);
-              await api.putRecoverySeal(token, encodeBinary(seal));
-            }),
-          );
-        } catch {
-          // Not sealed this time: the next set-up seals it (ensureRecoverySeal).
-        }
-      }
+      const joined = await joinWithRecoveryKey(recoveryKey);
+      // The code is known here: its locks are put back (block shared with the devices, and the password
+      // seal when the password is known: forgotten password, older account). Best effort: the join already
+      // succeeded and must never fail because of them; the next set-up repairs anything still missing.
+      await shareAfterJoin(options.sealWith);
       return joined;
     },
 
@@ -825,7 +1002,8 @@ export function createSyncClient(options: SyncClientOptions) {
       const opened = openSeal(current, wrapKey);
       if (opened.state === 'missing') return 'no-seal';
       if (opened.state !== 'ok' || !opened.recoveryKey) return 'stale-seal';
-      await joinWithRecoveryKey(deriveRecoveryKeys(opened.recoveryKey));
+      await joinWithRecoveryKey(opened.recoveryKey);
+      await shareAfterJoin(wrapKey);
       return 'joined';
     },
 
@@ -837,21 +1015,41 @@ export function createSyncClient(options: SyncClientOptions) {
     },
 
     /**
-     * Linked device of an email account: makes sure a new device can join with the password. If the seal
-     * is missing (older account) or made for another password (forgotten password), the recovery key is
-     * replaced and sealed again: the NEW recovery code is returned, to show once. Null when nothing changed.
+     * Linked device of an email account: makes sure a new device can join with the password. Seal missing
+     * (older account) or made for another password (forgotten password): sealed again with the same
+     * recovery key when this device knows it; otherwise the key is replaced (once) and the NEW recovery
+     * code is returned, to show once. Null when the code did not change.
      */
     async ensureRecoverySeal(wrapKey: Uint8Array): Promise<{ recoveryCode: string } | null> {
-      await linked();
-      const current = await api.accountStatus();
-      if (!current) throw new SyncClientError('no-account');
-      if (openSeal(current, wrapKey).state === 'ok') return null;
-      return changeRecoveryKey(wrapKey);
+      const outcome = await ensureRecoveryKeyOf({
+        wrapKey,
+        passwordAccount: true,
+        mayRotate: true,
+      });
+      return outcome.state === 'rotated' ? { recoveryCode: outcome.recoveryCode } : null;
+    },
+
+    /** See ensureRecoveryKeyOf (§ 17): this device learns or puts back the recovery key and its locks. */
+    ensureRecoveryKey: ensureRecoveryKeyOf,
+
+    /**
+     * The recovery code in force, from the key this device keeps (« Voir mon kit de secours »). Null when
+     * this device does not know it yet (ensureRecoveryKey). Online, the log is read first so that a code
+     * replaced on another device is never shown; `offline` uses what this device already knows.
+     */
+    async recoveryCode(options: { offline?: boolean } = {}): Promise<string | null> {
+      let device = await linked();
+      if (!options.offline) {
+        device = await withSession(device, async token => (await refresh(token, device)).device);
+      }
+      const key = recoveryKeyInForce(device.recoveryKey, replayDeviceLog(device.log));
+      return key ? encodeRecoveryCode(key) : null;
     },
 
     /**
-     * Password changed while signed in: the same recovery key, sealed again with the new password. When the
-     * old password does not open the seal, falls back to a new recovery key (returned, to show once).
+     * Password changed while signed in: the same recovery key, sealed again with the new password. When
+     * neither this device nor the old password gives the key, falls back to a new recovery key (returned,
+     * to show once).
      */
     async resealRecovery(
       oldWrapKey: Uint8Array,
@@ -860,9 +1058,14 @@ export function createSyncClient(options: SyncClientOptions) {
       const device = await linked();
       const current = await api.accountStatus();
       if (!current) throw new SyncClientError('no-account');
+      const kept = recoveryKeyInForce(
+        device.recoveryKey,
+        replayDeviceLog(current.statements.map(st => decodeBinary(st, 'statement'))),
+      );
       const opened = openSeal(current, oldWrapKey);
-      if (opened.state === 'ok' && opened.recoveryKey) {
-        const seal = sealFor(device.accountId, opened.recoveryKey, newWrapKey);
+      const recoveryKey = kept ?? (opened.state === 'ok' ? opened.recoveryKey : undefined);
+      if (recoveryKey) {
+        const seal = sealFor(device.accountId, recoveryKey, newWrapKey);
         await withSession(device, token => api.putRecoverySeal(token, encodeBinary(seal)));
         return null;
       }
@@ -875,20 +1078,28 @@ export function createSyncClient(options: SyncClientOptions) {
       changeRecoveryKey(options.sealWith),
 
     /**
-     * Removes a device from the account (SYNC_PROTOCOLE § 9.4): REVOKE_DEVICE + ROTATE_EPOCH in one append.
-     * The server refuses the device at once; the next sync re-encrypts the budget with the new key, which
-     * the revoked device never receives.
+     * Removes a device from the account (SYNC_PROTOCOLE § 9.4, § 17): REVOKE_DEVICE + CHANGE_RECOVERY +
+     * ROTATE_EPOCH in one append. The removed device knew the recovery key: it is replaced with all its
+     * locks (password seal with `sealWith`, required when the account has one; block shared with the
+     * remaining devices; this device's copy). The server refuses the device at once; it never receives the
+     * new data key, and its old recovery key no longer signs nor opens anything. Returns the new recovery
+     * code, to offer once (it can be shown again later).
      */
-    async revokeDevice(deviceId: string): Promise<void> {
+    async revokeDevice(
+      deviceId: string,
+      options: { sealWith?: Uint8Array } = {},
+    ): Promise<{ recoveryCode: string }> {
       const start = await linked();
       if (deviceId === encodeId(start.record.deviceId)) {
         throw new SyncClientError('invalid-data', 'use leave() for this device');
       }
       const target = decodeId(deviceId, 'device id');
-      await withSession(start, token =>
+      return withSession(start, token =>
         withFreshLog(token, start, async (device, state) => {
           if (!state.devices[deviceId]?.active) throw new SyncClientError('not-added');
-          await rotate(token, device, state, [{ kind: 'revoke-device', deviceId: target }]);
+          return replaceRecoveryKey(token, device, state, options.sealWith, [
+            { kind: 'revoke-device', deviceId: target },
+          ]);
         }),
       );
     },

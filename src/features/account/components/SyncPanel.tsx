@@ -47,7 +47,7 @@ export function SyncPanel({
 }) {
   const [setup, setSetup] = useState<SyncSetup | null>(null);
   const [devices, setDevices] = useState<number | null>(null);
-  const [recoveryCode, setRecoveryCode] = useState<string | null>(null);
+  const [recoveryCode, setRecoveryCode] = useState<{ code: string; renewed: boolean } | null>(null);
   const { error, run } = useAction();
   const confirm = useConfirm();
 
@@ -72,7 +72,9 @@ export function SyncPanel({
         if (result.kind !== 'ready') return;
         // This device may have just been linked: the automatic sync starts over at once.
         restartAccountSync();
-        if (result.recoveryCode) setRecoveryCode(result.recoveryCode);
+        if (result.recoveryCode) {
+          setRecoveryCode({ code: result.recoveryCode, renewed: result.renewed === true });
+        }
         const status = await syncStatus().catch(() => null);
         if (alive && status?.linked) setDevices(status.devices);
       })
@@ -84,7 +86,7 @@ export function SyncPanel({
 
   const joined = useCallback(
     (result: { recoveryCode?: string }) => {
-      if (result.recoveryCode) setRecoveryCode(result.recoveryCode);
+      if (result.recoveryCode) setRecoveryCode({ code: result.recoveryCode, renewed: true });
       start();
     },
     [start],
@@ -172,10 +174,17 @@ export function SyncPanel({
     if (done) onStep({ kind: 'signed-out' });
   }
 
+  // The recovery kit is offered above the rest, without blocking it (it can be shown again in Security).
+  const kit = recoveryCode ? (
+    <RecoveryCodeCard
+      code={recoveryCode.code}
+      renewed={recoveryCode.renewed}
+      onDone={() => setRecoveryCode(null)}
+    />
+  ) : null;
+
   let body;
-  if (recoveryCode) {
-    body = <RecoveryCodeCard code={recoveryCode} onDone={() => setRecoveryCode(null)} />;
-  } else if (!setup) {
+  if (!setup) {
     body = setupError ? (
       <>
         <Banner tone="bad" title={setupError} />
@@ -225,6 +234,7 @@ export function SyncPanel({
         </AppText>
       </Banner>
       {error ? <Banner tone="bad" title={error} /> : null}
+      {kit}
       {body}
       <Card title="Compte" subtitle={email}>
         <Stack gap={space.sm}>

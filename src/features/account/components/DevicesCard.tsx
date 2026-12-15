@@ -1,4 +1,8 @@
-/** Security → devices of the account, read from the signed log; any other device can be removed. */
+/**
+ * Security → devices of the account, read from the signed log; any other device can be removed. A removed
+ * device knew the recovery key, which is replaced in the same operation: the password (email account) or
+ * the app unlock (Google-only account) confirms it, and the new recovery kit is offered.
+ */
 import { useEffect, useState } from 'react';
 import {
   AppText,
@@ -14,6 +18,7 @@ import {
 import type { DeviceInfo } from '@/features/sync/services/syncClient';
 import { space } from '@/theme';
 import { listDevices, revokeDevice } from '../services/syncService';
+import { ConfirmIdentity } from './ConfirmIdentity';
 import { describeError, useAction } from './useAction';
 
 const ADDED_BY: Record<DeviceInfo['addedBy'], string> = {
@@ -25,8 +30,19 @@ const ADDED_BY: Record<DeviceInfo['addedBy'], string> = {
 const day = (ms: number) =>
   new Date(ms).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' });
 
-export function DevicesCard({ refreshKey = 0 }: { refreshKey?: number }) {
+export function DevicesCard({
+  refreshKey = 0,
+  passwordAccount = true,
+  onRecoveryCode,
+}: {
+  refreshKey?: number;
+  /** Email account: the password confirms a removal; otherwise the app unlock. */
+  passwordAccount?: boolean;
+  /** The new recovery code made by a removal, to offer. */
+  onRecoveryCode?: (code: string) => void;
+}) {
   const [devices, setDevices] = useState<DeviceInfo[] | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
   const [round, setRound] = useState(0);
   const { busy, error, setError, run } = useAction();
   const confirm = useConfirm();
@@ -46,12 +62,19 @@ export function DevicesCard({ refreshKey = 0 }: { refreshKey?: number }) {
     const ok = await confirm({
       title: 'Retirer cet appareil ?',
       message:
-        'Il ne pourra plus se synchroniser ni lire ce que tu écriras ensuite : ton budget est chiffré à nouveau avec une nouvelle clé. Ce qu’il a déjà téléchargé reste sur lui.',
-      confirmLabel: 'Retirer',
+        'Il ne pourra plus se synchroniser ni lire ce que tu écriras ensuite : ton budget est chiffré à nouveau avec une nouvelle clé, et ton code de secours est remplacé (cet appareil le connaissait). Ce qu’il a déjà téléchargé reste sur lui.',
+      confirmLabel: 'Continuer',
       destructive: true,
     });
-    if (!ok) return;
-    if (await run(async () => (await revokeDevice(device.deviceId), true))) refresh();
+    if (ok) setRemoving(device.deviceId);
+  }
+
+  async function removeConfirmed(deviceId: string, password?: string) {
+    const result = await run(() => revokeDevice(deviceId, password));
+    if (!result) return;
+    setRemoving(null);
+    onRecoveryCode?.(result.recoveryCode);
+    refresh();
   }
 
   const active = devices?.filter(d => d.active) ?? [];
@@ -74,7 +97,15 @@ export function DevicesCard({ refreshKey = 0 }: { refreshKey?: number }) {
               }
               subtitle={`${ADDED_BY[device.addedBy]}${device.thisDevice ? ` · depuis le ${day(device.addedAt)}` : ''}`}
             />
-            {device.thisDevice ? null : (
+            {device.thisDevice ? null : removing === device.deviceId ? (
+              <ConfirmIdentity
+                passwordAccount={passwordAccount}
+                label="Retirer cet appareil"
+                busy={busy}
+                onConfirmed={password => void removeConfirmed(device.deviceId, password)}
+                onCancel={() => setRemoving(null)}
+              />
+            ) : (
               <Button
                 kind="ghost"
                 label="Retirer"
@@ -92,8 +123,8 @@ export function DevicesCard({ refreshKey = 0 }: { refreshKey?: number }) {
         ) : null}
         {active.length > 0 ? (
           <AppText variant="caption" tone="muted">
-            Un appareil inconnu ? Retire-le, change ton mot de passe et crée un nouveau code de
-            secours.
+            Un appareil inconnu ? Retire-le (ton code de secours est remplacé en même temps) et
+            change ton mot de passe.
           </AppText>
         ) : null}
         {error ? <Banner tone="bad" title={error} /> : null}

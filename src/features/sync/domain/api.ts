@@ -65,6 +65,8 @@ export interface CreateAccountBody {
   version: string;
   /** The recovery key sealed by the password (email accounts only, SYNC_PROTOCOLE § 15). */
   recoverySeal?: string;
+  /** The recovery key shared under DK_1 with the account's devices (SYNC_PROTOCOLE § 17). */
+  recoveryShare?: string;
 }
 export interface CreateAccountResult {
   accountId: string;
@@ -114,6 +116,11 @@ export interface AppendLogBody {
    * block is always replaced (it holds the old key).
    */
   recoverySeal?: string | null;
+  /**
+   * With a ROTATE_EPOCH statement only: the recovery key in force shared under the new data key (§ 17).
+   * Absent: the stored block stays, except after a CHANGE_RECOVERY, which deletes it (it holds the old key).
+   */
+  recoveryShare?: string;
   /** Id of the device request these statements approve (§ 16). */
   deviceRequest?: string;
 }
@@ -173,6 +180,21 @@ export interface RecoverySealBody {
   seal: string | null;
 }
 
+/**
+ * The recovery key shared under the current data key (device session, § 17): written by a device that
+ * knows it, for the devices that do not. Refused (409) when the log moved since `expectedHead`.
+ */
+export interface RecoveryShareBody {
+  share: string;
+  expectedHead: LogHead;
+}
+export interface RecoveryShareResult {
+  /** Latest block of the account, or null. Opaque to the server. */
+  share: string | null;
+  /** The recovery seal (§ 15), as in AccountStatusResult: a device must know whether one exists. */
+  seal: string | null;
+}
+
 /** A new device asks to join (signed-in user, no device session yet). */
 export interface DeviceRequestBody {
   /** Device record of the new device (147 bytes). */
@@ -213,6 +235,7 @@ export const ROUTES = {
   head: `${API_PREFIX}/versions/head`,
   versions: `${API_PREFIX}/versions`,
   recoverySeal: `${API_PREFIX}/recovery-seal`,
+  recoveryShare: `${API_PREFIX}/recovery-share`,
   deviceRequests: `${API_PREFIX}/device-requests`,
 } as const;
 

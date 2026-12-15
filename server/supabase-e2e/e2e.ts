@@ -8,13 +8,16 @@
  * request (same 6-digit code on both sides); another user sees nothing; the third device is revoked (key
  * rotation, its sessions fall); the recovery code is renewed; 2FA turned on: aal1 refused, then a 2FA
  * recovery code removes the factor; the database holds nothing readable; deleting the user deletes
- * everything.
+ * everything. Since 15/12/2026: the approved device learns the recovery key from the block shared with
+ * the devices, a revocation replaces it (password required, the old code refused), and a Google session
+ * (amr "oauth", token signed with the local stack's JWT secret) is not asked for the TOTP.
  */
 import { execFileSync } from 'node:child_process';
 import { webcrypto } from 'node:crypto';
 import process from 'node:process';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha1 } from '@noble/hashes/legacy.js';
+import { sha256 } from '@noble/hashes/sha2.js';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { ApiResponse } from '@/features/sync/domain/api';
 import { derivePasswordKeys } from '@/features/sync/domain/crypto/passwordKeys';
@@ -112,6 +115,30 @@ const psql = (query: string) =>
     },
   );
 
+const b64url = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+
+/**
+ * The same session's access token with another `amr` claim, signed HS256 with the LOCAL stack's JWT secret
+ * (accepted by its Auth server, GOTRUE_JWT_VALID_METHODS): stands for a Google sign-in, which the local
+ * stack cannot do. The session itself is real (the function checks the token with the Auth server).
+ */
+function withAmr(token: string, secret: string, methods: string[]): string {
+  const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+  claims.amr = methods.map(method => ({ method, timestamp: claims.iat }));
+  const text = (value: unknown) => b64url(new TextEncoder().encode(JSON.stringify(value)));
+  const body = `${text({ alg: 'HS256', typ: 'JWT' })}.${text(claims)}`;
+  const mac = hmac(sha256, new TextEncoder().encode(secret), new TextEncoder().encode(body));
+  return `${body}.${b64url(mac)}`;
+}
+
+async function callWithToken(env: Record<string, string>, token: string, path: string) {
+  const response = await fetch(`${env.FUNCTIONS_URL}/sync${path}`, {
+    headers: { apikey: env.PUBLISHABLE_KEY ?? env.ANON_KEY, authorization: `Bearer ${token}` },
+  });
+  await response.text();
+  return response.status;
+}
+
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 async function main() {
@@ -187,14 +214,38 @@ async function main() {
   );
   await phone.approveDeviceRequest(onPhone.id);
   check((await laptop.checkDeviceRequest()).state === 'paired', 'the approved device joins');
+  await laptop.ensureRecoveryKey({ passwordAccount: true, mayRotate: false });
+  check(
+    (await laptop.recoveryCode()) === recoveryCode,
+    'it learns the recovery key from the block shared with the devices',
+  );
   check(
     JSON.stringify((await laptop.sync(null, TODAY)).state) === JSON.stringify(changed),
     'and gets the budget',
   );
 
-  // Revocation: the laptop is removed, the key changes, its sessions fall.
+  // Revocation: the laptop is removed, the data key AND the recovery key change, its sessions fall.
   const laptopId = ((await laptop.status()) as { deviceId: string }).deviceId;
-  await phone.revokeDevice(laptopId);
+  let needsPassword = false;
+  try {
+    await phone.revokeDevice(laptopId);
+  } catch (error) {
+    needsPassword = (error as { code?: string }).code === 'needs-password';
+  }
+  check(needsPassword, 'removing a device of an email account needs the password (seal redone)');
+  const revoked = await phone.revokeDevice(laptopId, { sealWith: keys.wrapKey });
+  let laptopOldKeyRefused = false;
+  try {
+    await device(env, await signedInUser(env, email, keys.authSecret)).restoreWithRecoveryCode(
+      recoveryCode,
+    );
+  } catch (error) {
+    laptopOldKeyRefused = (error as { code?: string }).code === 'wrong-recovery-code';
+  }
+  check(
+    laptopOldKeyRefused && revoked.recoveryCode !== recoveryCode,
+    'the recovery key the removed device knew opens nothing any more',
+  );
   const afterRevoke = await phone.sync(
     { ...changed, txs: [...changed.txs, fictitiousTx('e2e-2', 'Secret', 990, TODAY)] },
     TODAY,
@@ -211,6 +262,11 @@ async function main() {
     (await newPhone.sync(null, TODAY)).state.txs.some(t => t.id === 'e2e-2'),
     'the remaining device reads the new epoch',
   );
+  await newPhone.ensureRecoveryKey({ passwordAccount: true, mayRotate: false });
+  check(
+    (await newPhone.recoveryCode()) === revoked.recoveryCode,
+    'and learns the new recovery key',
+  );
 
   // New recovery code: the old one opens nothing any more; the password still adds devices.
   const renewed = await phone.changeRecovery({ sealWith: keys.wrapKey });
@@ -223,7 +279,10 @@ async function main() {
   } catch (error) {
     oldRefused = (error as { code?: string }).code === 'wrong-recovery-code';
   }
-  check(oldRefused && renewed.recoveryCode !== recoveryCode, 'the old recovery code is refused');
+  check(
+    oldRefused && renewed.recoveryCode !== revoked.recoveryCode,
+    'the old recovery code is refused',
+  );
   const fourth = device(env, await signedInUser(env, email, keys.authSecret));
   check((await fourth.joinWithPassword(keys.wrapKey)) === 'joined', 'the new seal opens');
 
@@ -242,6 +301,19 @@ async function main() {
   const single = await signedInUser(env, email, keys.authSecret);
   const blocked = await transport(env, single)({ method: 'GET', path: '/v0/accounts/mine' });
   check(blocked.status === 401, 'with 2FA on, a session without second factor is refused');
+  const singleToken = (await single.auth.getSession()).data.session?.access_token ?? '';
+  const asGoogle = withAmr(singleToken, env.JWT_SECRET, ['oauth']);
+  const asPassword = withAmr(singleToken, env.JWT_SECRET, ['password']);
+  check(
+    (await callWithToken(env, asGoogle, '/v0/accounts/mine')) === 200,
+    'a Google session (amr oauth) is not asked for the TOTP',
+  );
+  check(
+    (await callWithToken(env, asPassword, '/v0/accounts/mine')) === 401,
+    'the same session signed in with the password is (amr password)',
+  );
+  const factors = await admin.auth.admin.mfa.listFactors({ userId });
+  check(factors.data?.factors.length === 1, 'the TOTP factor is kept');
   const recovered = await transport(
     env,
     single,
