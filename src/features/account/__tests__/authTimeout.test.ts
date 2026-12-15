@@ -17,6 +17,7 @@ const mockStore = {
   owner: jest.fn(async () => 'alice'),
   claim: jest.fn(async () => undefined),
   budgetOwner: jest.fn(async () => 'alice'),
+  adoptBase: jest.fn(async () => null),
 };
 let mockBudget: BudgetState | null = null;
 

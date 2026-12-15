@@ -180,18 +180,17 @@ async function budgetQuestion(userId: string): Promise<BudgetQuestion | null> {
 }
 
 /**
- * Choice "replace": the empty budget written in place of the local one. The first sync takes the account's
- * budget and merges, with this empty budget as the common base, what was typed since: nothing typed in
- * between is lost, nothing of the replaced budget comes back. Null: no replacement waiting for its sync.
+ * Choice "replace": a safety copy of the local budget is added (one per replacement), then an empty budget
+ * is written in its place and kept in the device's sync state (`adoptBase`, survives a restart). The first
+ * sync takes the account's budget and merges, with this empty budget as the common base, what was typed
+ * since: nothing typed in between is lost, nothing of the replaced budget comes back.
  */
-let adoptBase: BudgetState | null = null;
-
 async function replaceLocalBudget(): Promise<void> {
   const state = await localBudget();
   // Safety copy first, kept apart from the snapshot ring until the user restores or deletes it.
-  await saveSafetyCopy(repository, state);
+  await saveSafetyCopy(repository, state, await store.budgetOwner());
   const empty = emptyState(todayOf());
-  adoptBase = empty;
+  await store.setAdoptBase(empty);
   await budgetStore.replaceAll(empty);
 }
 
@@ -233,7 +232,7 @@ export async function setUpSync(choice?: BudgetChoice): Promise<SyncSetup> {
         keys ? { sealWith: keys.wrapKey } : {},
       );
       // Version 1 is the local budget itself: nothing left to adopt.
-      adoptBase = null;
+      await store.setAdoptBase(null);
       return { kind: 'ready', recoveryCode };
     } catch (error) {
       // Another device of the same user created the account meanwhile: join it instead.
@@ -449,10 +448,9 @@ export function syncNow(): Promise<SyncOutcome | null> {
       if (!(await store.loadDevice())) return null;
       await budgetStore.flush();
       // "Replace" chosen at set-up: the account's budget is taken as it is (nothing local is sent)...
-      const base = adoptBase;
+      const base = await store.adoptBase();
       const local: BudgetState | null = base ? null : budgetStore.getSnapshot().state;
       const result = await sync().sync(local, todayOf());
-      if (base) adoptBase = null;
       await budgetStore.flush();
       const current = budgetStore.getSnapshot().state;
       let next = result.state;
@@ -467,6 +465,8 @@ export function syncNow(): Promise<SyncOutcome | null> {
         if (JSON.stringify(next) === JSON.stringify(result.state)) markAppliedBySync(next);
         await budgetStore.replaceAll(next);
       }
+      // The replacement is settled once its result is saved here.
+      if (base) await store.setAdoptBase(null);
       return {
         conflicts: result.conflicts.length,
         downloaded: result.downloaded,
@@ -498,7 +498,6 @@ export async function forgetThisDevice(): Promise<void> {
   fence.open = false;
   fence = { open: true };
   client = null;
-  adoptBase = null;
   await store.forget();
 }
 

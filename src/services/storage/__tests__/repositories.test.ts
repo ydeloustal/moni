@@ -8,7 +8,7 @@ import { createIndexedDbRepository } from '../indexedDbRepository';
 import {
   deleteSafetyCopy,
   loadBudget,
-  readSafetyCopy,
+  listSafetyCopies,
   saveBudget,
   saveSafetyCopy,
   saveSnapshot,
@@ -220,22 +220,28 @@ describe.each(backends)('%s repository', (_name, factory) => {
     expect(((await repository.read()) as BudgetState).goals).toHaveLength(1);
   });
 
-  it('keeps the safety copy apart from the snapshots, across restarts, until erased', async () => {
+  it('keeps every safety copy apart from the snapshots, across restarts, until deleted', async () => {
     const { repository, reopen } = factory();
     await repository.open();
-    const before = sample();
-    await saveSafetyCopy(repository, before);
+    const first = sample();
+    const second = state({ txs: [tx({ id: 'other', amount: 7, date: '2026-10-02' })] });
+    const firstId = await saveSafetyCopy(repository, first, 'alice');
+    await saveSafetyCopy(repository, second, null);
     for (let i = 0; i < 6; i++) await saveSnapshot(repository, state({}));
     expect(await repository.readSnapshots()).toHaveLength(3);
+
     const again = reopen();
-    const copy = await readSafetyCopy(again, TODAY);
-    expect(copy?.state).toEqual(before);
-    expect(Date.parse(copy?.createdAt ?? '')).not.toBeNaN();
-    await deleteSafetyCopy(again);
-    expect(await readSafetyCopy(again, TODAY)).toBeNull();
-    await saveSafetyCopy(again, before);
+    const copies = await listSafetyCopies(again, TODAY);
+    // Newest first, none overwritten, owners kept.
+    expect(copies.map(c => [c.state, c.owner])).toEqual([
+      [second, null],
+      [first, 'alice'],
+    ]);
+    expect(Date.parse(copies[0].createdAt)).not.toBeNaN();
+    await deleteSafetyCopy(again, firstId);
+    expect((await listSafetyCopies(again, TODAY)).map(c => c.state)).toEqual([second]);
     await again.clearAll();
-    expect(await readSafetyCopy(again, TODAY)).toBeNull();
+    expect(await listSafetyCopies(again, TODAY)).toEqual([]);
   });
 });
 

@@ -33,6 +33,8 @@ const mockStore = {
   forget: jest.fn(),
   budgetOwner: jest.fn(),
   setBudgetOwner: jest.fn(),
+  adoptBase: jest.fn(async () => null),
+  setAdoptBase: jest.fn(),
 };
 /** The store handed to the sync client (what a running client can still write). */
 let mockClientStore: { saveDevice: (d: unknown) => Promise<void> } | null = null;

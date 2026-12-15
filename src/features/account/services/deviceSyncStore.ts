@@ -40,9 +40,15 @@ interface LinkedPart {
 }
 
 /** Stored record: the linked device's public part, or only the budget's owner once the device is forgotten. */
-type PublicPart = { version: 1; budgetOwner?: string } & (
-  LinkedPart | { [K in keyof LinkedPart]?: undefined }
-);
+type PublicPart = {
+  version: 1;
+  budgetOwner?: string;
+  /**
+   * « Remplacer »: the empty budget written in place of the replaced one, base of the merge done by the
+   * first sync (kept here so that a restart before that sync changes nothing).
+   */
+  adoptBase?: BudgetState;
+} & (LinkedPart | { [K in keyof LinkedPart]?: undefined });
 
 const isLinked = (pub: PublicPart | null): pub is PublicPart & LinkedPart =>
   !!pub && typeof pub.accountId === 'string' && !!pub.record;
@@ -79,6 +85,9 @@ export function deviceSyncStore(repository: BudgetRepository): SyncStore & {
   budgetOwner(): Promise<string | null>;
   /** The local budget belongs to this user from now on. */
   setBudgetOwner(userId: string): Promise<void>;
+  /** Base of the merge waiting for the first sync after « Remplacer » (null: none). */
+  adoptBase(): Promise<BudgetState | null>;
+  setAdoptBase(base: BudgetState | null): Promise<void>;
 } {
   let owner: string | null = null;
 
@@ -191,13 +200,26 @@ export function deviceSyncStore(repository: BudgetRepository): SyncStore & {
         );
       }),
 
+    async adoptBase() {
+      return (await readPublic())?.adoptBase ?? null;
+    },
+
+    setAdoptBase: base =>
+      serial(async () => {
+        const pub = await readPublic();
+        if (!pub && !base) return;
+        const { adoptBase: _old, ...rest } = pub ?? { version: 1 as const };
+        await repository.writeSyncState(JSON.stringify(base ? { ...rest, adoptBase: base } : rest));
+      }),
+
     loadDevice: readDevice,
 
     saveDevice: next =>
       serial(async () => {
         await repository.open();
         const device = await withStored(next);
-        const previousOwner = owner ? null : ((await readPublic())?.budgetOwner ?? null);
+        const previous = await readPublic();
+        const previousOwner = owner ? null : (previous?.budgetOwner ?? null);
         const secret: SecretPart = {
           deviceId: b64(device.secrets.deviceId),
           signSecret: b64(device.secrets.signSecret),
@@ -212,6 +234,7 @@ export function deviceSyncStore(repository: BudgetRepository): SyncStore & {
           // A linked device's budget is its user's.
           ...(owner ? { userId: owner, budgetOwner: owner } : {}),
           ...(!owner && previousOwner ? { budgetOwner: previousOwner } : {}),
+          ...(previous?.adoptBase ? { adoptBase: previous.adoptBase } : {}),
           record: encodeRecord(device.record),
           log: device.log.map(b64),
           synced: device.synced

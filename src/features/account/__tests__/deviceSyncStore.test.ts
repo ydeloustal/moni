@@ -99,4 +99,24 @@ describe('device sync store', () => {
     expect(Object.keys(kept?.dataKeys ?? {})).toEqual(['1', '2']);
     expect(kept?.synced?.number).toBe(5);
   });
+
+  it('keeps the base of « Remplacer » across a restart and a link, and drops it with the sync state', async () => {
+    const repository = fakeRepository();
+    const base = { schemaVersion: 1, txs: [] } as never;
+    await deviceSyncStore(repository).setAdoptBase(base);
+    const restarted = deviceSyncStore(repository);
+    expect(await restarted.adoptBase()).toEqual(base);
+    await restarted.claim('alice');
+    await restarted.setBudgetOwner('alice');
+    await restarted.saveDevice(device());
+    expect(await deviceSyncStore(repository).adoptBase()).toEqual(base);
+    expect(await restarted.loadDevice()).not.toBeNull();
+    await restarted.setAdoptBase(null);
+    expect(await restarted.adoptBase()).toBeNull();
+    expect(await restarted.loadDevice()).not.toBeNull();
+    await restarted.setAdoptBase(base);
+    await restarted.forget();
+    expect(await restarted.adoptBase()).toBeNull();
+    expect(await restarted.budgetOwner()).toBe('alice');
+  });
 });

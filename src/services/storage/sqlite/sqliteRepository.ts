@@ -370,21 +370,32 @@ export function createSqliteRepository(
       }
     },
 
-    async readSafetyCopy() {
-      const [row] = await db().all<{ created_at: string; data: string }>(
-        'SELECT created_at, data FROM safety_copy WHERE id = 1',
-      );
-      return row ? { createdAt: row.created_at, data: row.data } : null;
+    async listSafetyCopies() {
+      const rows = await db().all<{
+        id: number;
+        created_at: string;
+        owner: string | null;
+        data: string;
+      }>('SELECT id, created_at, owner, data FROM safety_copies ORDER BY id DESC');
+      return rows.map(r => ({ id: r.id, createdAt: r.created_at, owner: r.owner, data: r.data }));
     },
 
-    async writeSafetyCopy(data) {
-      if (data === null) await db().run('DELETE FROM safety_copy');
-      else {
-        await db().run(
-          'INSERT INTO safety_copy (id, created_at, data) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET created_at = excluded.created_at, data = excluded.data',
-          [new Date().toISOString(), data],
-        );
-      }
+    async addSafetyCopy(data, owner) {
+      let id = 0;
+      await db().transaction(async tx => {
+        await tx.run('INSERT INTO safety_copies (created_at, owner, data) VALUES (?, ?, ?)', [
+          new Date().toISOString(),
+          owner,
+          data,
+        ]);
+        const [row] = await tx.all<{ id: number }>('SELECT last_insert_rowid() AS id');
+        id = row.id;
+      });
+      return id;
+    },
+
+    async deleteSafetyCopy(id) {
+      await db().run('DELETE FROM safety_copies WHERE id = ?', [id]);
     },
 
     async clearAll() {
@@ -403,7 +414,7 @@ export function createSqliteRepository(
         });
         await tx.exec('DELETE FROM snapshots');
         await tx.exec('DELETE FROM sync_state');
-        await tx.exec('DELETE FROM safety_copy');
+        await tx.exec('DELETE FROM safety_copies');
       });
       await db().exec('VACUUM');
     },

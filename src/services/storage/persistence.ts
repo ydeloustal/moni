@@ -80,35 +80,51 @@ export function saveSnapshot(repository: BudgetRepository, state: BudgetState): 
 }
 
 /**
- * The budget as it was before being replaced by a Moni account's: kept apart from the snapshots (never
- * pruned), until the user restores or deletes it (Réglages → Mes données).
+ * The budget as it was before being replaced by a Moni account's: one more copy, kept apart from the
+ * snapshots (never pruned, never overwritten), until the user restores or deletes it (Réglages → Mes données).
+ * `owner`: the Moni user it belonged to, when known.
  */
-export function saveSafetyCopy(repository: BudgetRepository, state: BudgetState): Promise<void> {
-  return repository.writeSafetyCopy(serializeSnapshot(state));
+export async function saveSafetyCopy(
+  repository: BudgetRepository,
+  state: BudgetState,
+  owner: string | null,
+): Promise<number> {
+  await repository.open();
+  return repository.addSafetyCopy(serializeSnapshot(state), owner);
 }
 
 export interface SafetyCopy {
+  id: number;
   state: BudgetState;
   /** ISO date and time of the copy. */
   createdAt: string;
+  /** Moni user the replaced budget belonged to (null: made without an account). */
+  owner: string | null;
 }
 
-/** The safety copy, checked like a snapshot; null when there is none or it is unreadable. */
-export async function readSafetyCopy(
+/** Every readable safety copy, newest first (an unreadable one is left out, never deleted). */
+export async function listSafetyCopies(
   repository: BudgetRepository,
   today: Day,
-): Promise<SafetyCopy | null> {
+): Promise<SafetyCopy[]> {
   await repository.open();
-  const stored = await repository.readSafetyCopy();
-  if (!stored) return null;
-  try {
-    return { state: parseSnapshot(stored.data, today), createdAt: stored.createdAt };
-  } catch {
-    return null;
+  const copies: SafetyCopy[] = [];
+  for (const stored of await repository.listSafetyCopies()) {
+    try {
+      copies.push({
+        id: stored.id,
+        state: parseSnapshot(stored.data, today),
+        createdAt: stored.createdAt,
+        owner: stored.owner,
+      });
+    } catch {
+      // Unreadable (newer version, damaged): kept as it is.
+    }
   }
+  return copies;
 }
 
-export async function deleteSafetyCopy(repository: BudgetRepository): Promise<void> {
+export async function deleteSafetyCopy(repository: BudgetRepository, id: number): Promise<void> {
   await repository.open();
-  await repository.writeSafetyCopy(null);
+  await repository.deleteSafetyCopy(id);
 }

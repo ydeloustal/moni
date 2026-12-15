@@ -26,16 +26,27 @@ export interface BudgetRepository {
   readSyncState(): Promise<string | null>;
   writeSyncState(json: string | null): Promise<void>;
   /**
-   * Copy of the budget kept apart before it is replaced by a Moni account's (« Remplacer », « Commencer avec
-   * un budget vide »). Outside the snapshot ring: never pruned nor overwritten by snapshots. Null: none.
+   * Copies of the budget kept apart each time it is replaced by a Moni account's (« Remplacer », « Commencer
+   * avec un budget vide »), newest first. Outside the snapshot ring: never pruned, never overwritten; only
+   * the user deletes them (or "Erase all my data").
    */
-  readSafetyCopy(): Promise<{ createdAt: string; data: string } | null>;
-  /** Stores the copy (replacing the previous one), or deletes it (null). */
-  writeSafetyCopy(data: string | null): Promise<void>;
-  /** Erases every user data, snapshots and safety copy included ("Erase all my data"). */
+  listSafetyCopies(): Promise<StoredSafetyCopy[]>;
+  /** Adds a copy (never replaces another one). Returns its id. */
+  addSafetyCopy(data: string, owner: string | null): Promise<number>;
+  deleteSafetyCopy(id: number): Promise<void>;
+  /** Erases every user data, snapshots and safety copies included ("Erase all my data"). */
   clearAll(): Promise<void>;
   /** Asks the platform to keep the data (web: persistent storage). Best effort. */
   requestPersistence(): Promise<boolean>;
+}
+
+export interface StoredSafetyCopy {
+  id: number;
+  /** ISO date and time. */
+  createdAt: string;
+  /** Moni user the replaced budget belonged to, when known (null: made without an account). */
+  owner: string | null;
+  data: string;
 }
 
 export class NewerStorageError extends Error {
