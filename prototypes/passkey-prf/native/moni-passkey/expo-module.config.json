@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["MoniPasskeyModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.monipasskey.MoniPasskeyModule"]
+  }
+}
