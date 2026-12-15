@@ -14,7 +14,7 @@
  *                          info = "MNSY/1/passkey-wrap-key" ‖ 0x00 ‖ account_id ‖ credential_id)
  *   seal    = header ‖ nonce ‖ AES-256-GCM(wrapKey, nonce, aad = header, RK)
  *
- * Layout: prefix (7, object type 6, proposal) ‖ account_id (16) ‖ seal_version (1) ‖ credential_id_length
+ * Layout: prefix (7, object type 7, proposal) ‖ account_id (16) ‖ seal_version (1) ‖ credential_id_length
  * (2, big-endian) ‖ credential_id (1 to 1023) ‖ nonce (12) ‖ ciphertext (32 + 16).
  * The whole header is associated data: a seal cannot be moved to another account or another passkey.
  * Seal version 1 = PRF input version 1; a new input (rotation) is a new seal version.
@@ -47,7 +47,7 @@ import {
 import { aesGcmOpen, aesGcmSeal, hkdf, sha256 } from '@/features/sync/domain/crypto/primitives';
 
 /** Object type proposed for format 1 (after RecoverySeal = 5). Not registered in format.ts: prototype only. */
-export const PASSKEY_SEAL_TYPE = 6;
+export const PASSKEY_SEAL_TYPE = 7;
 export const PASSKEY_SEAL_VERSION = 1;
 /** WebAuthn: credential ids are at most 1023 bytes. */
 export const MAX_CREDENTIAL_ID_LENGTH = 1023;

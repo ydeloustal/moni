@@ -46,10 +46,10 @@ secret     = prf.results.first                                                  
 wrapKey    = HKDF-SHA-256(ikm = secret, sel = vide,
                           info = "MNSY/1/passkey-wrap-key" ‖ 0x00 ‖ account_id ‖ credential_id)
 scellé     = en-tête ‖ nonce (12) ‖ AES-256-GCM(wrapKey, nonce, aad = en-tête, RK)
-en-tête    = préfixe "MNSY" 1 / type 6 / suite 1 ‖ account_id (16) ‖ version (1) ‖ longueur id (2) ‖ credential_id
+en-tête    = préfixe "MNSY" 1 / type 7 / suite 1 ‖ account_id (16) ‖ version (1) ‖ longueur id (2) ‖ credential_id
 ```
 
-- **Type d'objet 6** (proposition, après `RecoverySeal` = 5) : **non enregistré** dans `format.ts`. Taille :
+- **Type d'objet 7** (proposition, après `RecoverySeal` = 5 et `RecoveryShare` = 6) : **non enregistré** dans `format.ts`. Taille :
   84 octets d'un scellé par mot de passe + 2 + longueur de l'identifiant de passkey (106 octets pour 20).
 - **Entrée fixe et versionnée par compte** : n'importe quel appareil peut demander le secret sans rien lire
   avant ; un autre compte donne un autre secret avec la même passkey ; changer d'entrée = nouvelle version du

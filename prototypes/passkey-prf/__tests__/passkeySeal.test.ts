@@ -80,9 +80,10 @@ describe('recovery key sealed by a passkey (prototype)', () => {
     );
     const sealed = sealWithPasskey({ accountId, credentialId, recoveryKey, prfOutput, nonce });
     expect(hex(sealed)).toBe(
-      '4d4e53590106010102030405060708090a0b0c0d0e0f1001001432333435363738393a3b3c3d3e3f40414243444507' +
-        '08090a0b0c0d0e0f101112e8878cfa1232f907ec0e82e0d7c68d4e104f5cd6fcd7d13d0ac2557033c61381576103' +
-        '1e9a0ca0dbfa0c5b75286ee9e3',
+      // Object type 7 (6 is RecoveryShare): the type byte is in the header and the AAD, hence the tag.
+      '4d4e53590107010102030405060708090a0b0c0d0e0f1001001432333435363738393a3b3c3d3e3f40414243444507' +
+        '08090a0b0c0d0e0f101112e8878cfa1232f907ec0e82e0d7c68d4e104f5cd6fcd7d13d0ac2557033c6138175f574' +
+        '5850669c186e2826e5eebcbb59',
     );
     expect(sealed).toHaveLength(passkeySealLength(20));
     expect(passkeySealLength(20)).toBe(106); // the 84 bytes of a password seal + 2 + 20
