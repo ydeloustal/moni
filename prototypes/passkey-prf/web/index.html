@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- Nothing leaves the page: same-origin script only, no connection at all. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'none'"
+    />
+    <title>Moni : prototype passkey PRF</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        max-width: 46rem;
+        margin: 1.5rem auto;
+        padding: 0 1rem;
+      }
+      button {
+        padding: 0.6rem 1rem;
+        margin: 0.2rem 0.4rem 0.2rem 0;
+      }
+      textarea {
+        width: 100%;
+        min-height: 5rem;
+        font-family: monospace;
+      }
+      #log {
+        font-family: monospace;
+        font-size: 0.85rem;
+        white-space: pre-wrap;
+      }
+      .warn {
+        background: #fff3cd;
+        padding: 0.5rem;
+        border-radius: 0.4rem;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Prototype passkey PRF</h1>
+    <p class="warn">
+      Prototype isolé (docs/PROTOTYPE_PASSKEY_PRF.md) : compte et clé fictifs, aucune donnée réelle,
+      aucune connexion. Seules des empreintes sont affichées.
+    </p>
+    <p>rpId : <code id="rp"></code> — <span id="support">support : …</span></p>
+    <button id="create">Créer une passkey</button>
+    <button id="auth">Authentifier et sceller / ouvrir</button>
+    <p>Scellé (à copier vers un autre appareil, ou coller ici) :</p>
+    <textarea id="seal" autocomplete="off" spellcheck="false"></textarea>
+    <div id="log"></div>
+    <script type="module" src="./dist/main.js"></script>
+  </body>
+</html>
