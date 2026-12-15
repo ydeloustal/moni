@@ -5,16 +5,16 @@ Ce fichier permet de reprendre le travail sans refaire l'audit. Il est mis à jo
 
 ## État des phases
 
-| Phase                                                       | État                                                                             |
-| ----------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| 0. Préparation (branche, sauvegarde du travail non commité) | Fait : commit `7f7b119` (PIN plus rapide, trouvé non commité)                    |
-| 1. Audit                                                    | Fait (ci-dessous)                                                                |
-| 2. Architecture cible                                       | Fait (ci-dessous)                                                                |
-| 3. Planification et répartition                             | Fait (ci-dessous)                                                                |
-| 4. Développement                                            | Fait : agents A (UX/PIN), B1 (comptes/sécurité), B2 (moteur de synchro)          |
-| 5. Intégration                                              | Fait (`57ade1b`, `7a0acf5`, `77ce3f2`) : 522 tests, tsc, lint OK                 |
-| 6. Contrôle qualité (agent `moni-qa-reviewer`)              | Audit 1 NON VALIDÉ (1 C, 2 É, 3 M, 8 F) → 14 corrections → contre-audit en cours |
-| 7. Finalisation (docs, bilan)                               | À faire                                                                          |
+| Phase                                                       | État                                                                    |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------- |
+| 0. Préparation (branche, sauvegarde du travail non commité) | Fait : commit `7f7b119` (PIN plus rapide, trouvé non commité)           |
+| 1. Audit                                                    | Fait (ci-dessous)                                                       |
+| 2. Architecture cible                                       | Fait (ci-dessous)                                                       |
+| 3. Planification et répartition                             | Fait (ci-dessous)                                                       |
+| 4. Développement                                            | Fait : agents A (UX/PIN), B1 (comptes/sécurité), B2 (moteur de synchro) |
+| 5. Intégration                                              | Fait (`57ade1b`, `7a0acf5`, `77ce3f2`) : 522 tests, tsc, lint OK        |
+| 6. Contrôle qualité (agent `moni-qa-reviewer`)              | Fait : 5 passages, verdict final VALIDÉ (`docs/QA_AUDIT.md`)            |
+| 7. Finalisation (docs, bilan)                               | À faire                                                                 |
 
 ## 1. Audit
 
@@ -172,3 +172,34 @@ Contrats entre A et B :
   appareil Google, PIN existant garde 60 s, synchro non relancée par son propre `replaceAll`, écritures sérialisées
   et fermées après `forget`, demandes d'appareil en compare-and-set + annulation serveur, `refreshSession` vérifié,
   mot de passe redemandé avant suppression, mise à jour PWA ≤ 1/jour, scrypt séquentiel. 556 tests, e2e local OK.
+- Contre-audit n°2 : N1 (copie de « Remplacer » non restaurable) bloquant → corrigé avec N2–N6 (`f2f6ac8`…`18dd5e4`).
+- Audit final n°3 : VALIDÉ ; M-a, M-b, F-a–F-e corrigés quand même (`dedae00`…`0403e7d`), vérification VALIDÉE.
+  État final : 72 suites / 571 tests, tsc, lint, prettier, sync-edge-shared, e2e Supabase local OK.
+
+## 5. Bilan
+
+### Livré
+
+Authentification classique (2FA facultative + codes de récupération), ajout d'appareil par simple connexion
+(clé de secours scellée par le mot de passe, Supabase ne voit plus le mot de passe), demandes d'appareil avec code
+à 6 chiffres pour les comptes Google, liste et révocation des appareils (rotation de clé), synchro automatique
+(file unique, backoff, délais de 25 s, indicateur), choix explicite du budget au premier lien + copies de sécurité
+restaurables, PIN facultatif sans redemande à l'actualisation, navigation sans impasse, mise à jour PWA proposée.
+Mode sans compte et transfert QR inchangés. Docs : `docs/SECURITE.md` (menaces), `SYNC_PROTOCOLE.md`,
+`SYNC_CONFLITS.md`, `COMPTES_MISE_EN_PLACE.md`, `QA_AUDIT.md`.
+
+### Limites restantes
+
+Relecture cryptographique du format 1 toujours requise avant données réelles ; scrypt (N=2^15) sous le minimum
+OWASP, à mesurer sur un Android d'entrée de gamme ; pas de délai ni d'alerte push lors d'une récupération ; pas de
+limite de débit sur la fonction `sync` ; la fonction utilise le rôle `postgres` ; Web : pas de trousseau, données
+locales non chiffrées au repos ; demandes d'appareil visibles seulement quand Moni est ouvert ; les deux points
+faibles de la dernière vérification QA.
+
+### Déploiement (manuel, rien n'a été fait en production)
+
+1. `npx supabase db push` : migrations `20261214170000_security`, `20261215120000_device_request_approving`,
+   `20261215160000_device_request_reserved_at` (additives, retour arrière dans chaque fichier).
+2. `npx supabase functions deploy sync` (après les migrations).
+3. Nouveau build (tag de release) ; les données locales passent en v3 (ajout d'une table seulement).
+4. Prévenir les bêta-testeurs : une fois « Mot de passe oublié » pour les comptes créés avant le 15/12/2026.

@@ -97,3 +97,13 @@ Constats restants (traités après l'audit, voir le journal de `REFACTOR_PROGRES
 - **F-a** liste non rechargée au retour sur Réglages ; **F-b** rejet non géré à la suppression ; **F-c** réservation
   `approving` bloquée si la fonction s'arrête ; **F-d** base d'adoption en mémoire seulement ; **F-e** pas de test de
   montée de version v2 → v3 ; **F-f** suivi pas à jour.
+
+## Vérification des corrections finales (15/12/2026) — verdict : VALIDÉ
+
+72 suites / 571 tests, `tsc`, `lint`, `sync-edge-shared --check` OK. M-a, M-b, F-a à F-e corrigés (copies multiples
+jamais écrasées, restauration additive sur appareil lié, réservation `approving` limitée à 1 min, base d'adoption
+persistée, tests de montée de version v2 → v3 sur SQLite et Dexie). Migration `reserved_at` additive et sûre.
+
+Restent deux points faibles non bloquants : une base locale v3 de développement de l'ancienne définition
+(`safety_copy`, jamais publiée) ne se répare pas seule (« Remplacer » y échoue sans rien perdre) ; deux
+approbations qui se chevauchent après expiration de la réservation peuvent réafficher une demande déjà aboutie.
