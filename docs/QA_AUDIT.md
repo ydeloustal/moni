@@ -79,3 +79,21 @@ aucun chemin n'envoie autre chose que `Mn1-…` à Supabase, garde dans `passwor
 - **N5 (Faible)** — Course approbation / annulation d'une demande d'appareil → appareil fantôme ; la doc affirme à
   tort une écriture conditionnelle. Réserver la demande avant `appendLog`.
 - **N6 (Faible)** — Le test de « Remplacer » simule `saveSnapshot` et ne vérifie pas la restauration.
+
+## Audit final n°3 (15/12/2026) — verdict : VALIDÉ
+
+Vérifications : `tsc`, `npm run lint`, `sync-edge-shared --check` OK ; 71 suites / 563 tests OK.
+
+Corrections du contre-audit n°2 : **N1 à N6 corrigés** (copie dédiée hors de l'anneau, testée avec un dépôt
+réel sur SQLite et IndexedDB ; fusion en mode adoption ; question pour propriétaire inconnu ; délai Supabase Auth
+avec le vrai client ; réservation `approving` en compare-and-set + migration additive vérifiée).
+
+Aucun constat Critique ni Élevé. Les 18 parcours utilisateurs : aucun cassé.
+
+Constats restants (traités après l'audit, voir le journal de `REFACTOR_PROGRESS.md`) :
+
+- **M-a (Moyen)** — un second « Remplacer » écrase la copie précédente.
+- **M-b (Moyen)** — restaurer la copie sur un appareil lié supprime du compte ce qui n'est pas dans la copie.
+- **F-a** liste non rechargée au retour sur Réglages ; **F-b** rejet non géré à la suppression ; **F-c** réservation
+  `approving` bloquée si la fonction s'arrête ; **F-d** base d'adoption en mémoire seulement ; **F-e** pas de test de
+  montée de version v2 → v3 ; **F-f** suivi pas à jour.
