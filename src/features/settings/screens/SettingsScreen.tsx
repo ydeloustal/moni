@@ -19,6 +19,7 @@ import {
 } from '@/components';
 import { SyncIndicator } from '@/features/account/components/SyncIndicator';
 import { accountsEnabled } from '@/features/account/useAccountAutoSync';
+import { useAccountSignedIn } from '@/features/account/useAccountSignedIn';
 import { updateSettings } from '@/features/budget/domain/actions';
 import { autoLockLabel } from '@/features/lock/domain/pin';
 import { useLockConfig } from '@/features/lock/hooks/useLockConfig';
@@ -45,6 +46,8 @@ export function SettingsScreen() {
   const [bufferError, setBufferError] = useState<string | null>(null);
   const [wiped, setWiped] = useState(false);
   const lock = useLockConfig();
+  // The local QR transfer is for the no-account mode only (with an account, the sync moves the budget).
+  const signedIn = useAccountSignedIn();
 
   function saveBuffer() {
     const cents = parseAmount(buffer);
@@ -123,20 +126,24 @@ export function SettingsScreen() {
               }
               onPress={() => router.push('/backup')}
             />
-            <Divider />
-            <ListRow
-              left={<Pastille icon="qr" color={c.accent} />}
-              title="Envoyer vers un autre appareil"
-              subtitle="Par QR code, sans compte ni serveur"
-              onPress={() => router.push('/transfer-send')}
-            />
-            <Divider />
-            <ListRow
-              left={<Pastille icon="scan" color={c.accent} />}
-              title="Recevoir depuis un autre appareil"
-              subtitle="Remplace les données de cet appareil"
-              onPress={() => router.push('/transfer-receive')}
-            />
+            {signedIn === false ? (
+              <>
+                <Divider />
+                <ListRow
+                  left={<Pastille icon="qr" color={c.accent} />}
+                  title="Envoyer vers un autre appareil"
+                  subtitle="Par QR code, sans compte ni serveur"
+                  onPress={() => router.push('/transfer-send')}
+                />
+                <Divider />
+                <ListRow
+                  left={<Pastille icon="scan" color={c.accent} />}
+                  title="Recevoir depuis un autre appareil"
+                  subtitle="Remplace les données de cet appareil"
+                  onPress={() => router.push('/transfer-receive')}
+                />
+              </>
+            ) : null}
             <SafetyCopyRow />
           </Card>
           <Card

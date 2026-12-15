@@ -17,7 +17,8 @@ const mockClient = {
   sync: jest.fn(),
   createAccount: jest.fn(),
   joinWithPassword: jest.fn(),
-  ensureRecoverySeal: jest.fn(),
+  ensureRecoveryKey: jest.fn<Promise<{ state: string; recoveryCode?: string }>, unknown[]>(),
+  recoveryCode: jest.fn(),
   restoreWithRecoveryCode: jest.fn(),
   leave: jest.fn(),
   revokeDevice: jest.fn(),
@@ -39,6 +40,7 @@ const mockStore = {
 /** The store handed to the sync client (what a running client can still write). */
 let mockClientStore: { saveDevice: (d: unknown) => Promise<void> } | null = null;
 const mockConfirmPassword = jest.fn();
+const mockUnlock = jest.fn();
 let snapshot: { state: BudgetState | null } = { state: null };
 const mockBudget = {
   getSnapshot: () => snapshot,
@@ -107,6 +109,7 @@ jest.mock('@/services/backend/syncTransport', () => ({
 jest.mock('../services/authService', () => ({
   signOut: () => mockCloseSession(),
   confirmPassword: (password: string) => mockConfirmPassword(password),
+  unlockWithPassword: (email: string, password: string) => mockUnlock(email, password),
 }));
 
 const linked = { accountId: new Uint8Array(16).fill(0xab) };
@@ -114,6 +117,7 @@ const keys = { authSecret: 'Mn1-x', wrapKey: new Uint8Array(32).fill(1) };
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockClient.ensureRecoveryKey.mockResolvedValue({ state: 'ok' });
   passwordSession.clear();
   snapshot = { state: state({ txs: [tx({ id: 'a', amount: 100, date: '2026-10-01' })] }) };
   mockStore.owner.mockResolvedValue('alice');
@@ -214,10 +218,10 @@ describe('automatic set-up after sign-in', () => {
     });
   });
 
-  it('linked device: repairs the seal for the password, and shows the new code if replaced', async () => {
+  it('linked device: settles the recovery key with the password, and offers the new code if replaced', async () => {
     mockStore.loadDevice.mockResolvedValue(linked);
     passwordSession.remember('a@moni.test', keys);
-    mockClient.ensureRecoverySeal.mockResolvedValue({ recoveryCode: 'NEW' });
+    mockClient.ensureRecoveryKey.mockResolvedValue({ state: 'rotated', recoveryCode: 'NEW' });
     mockClient.sync.mockResolvedValue({
       state: snapshot.state,
       conflicts: [],
@@ -225,7 +229,44 @@ describe('automatic set-up after sign-in', () => {
       uploaded: true,
       version: 4,
     });
-    expect(await service.setUpSync()).toEqual({ kind: 'ready', recoveryCode: 'NEW' });
+    expect(await service.setUpSync()).toEqual({
+      kind: 'ready',
+      recoveryCode: 'NEW',
+      renewed: true,
+    });
+    expect(mockClient.ensureRecoveryKey).toHaveBeenCalledWith({
+      wrapKey: keys.wrapKey,
+      passwordAccount: true,
+      mayRotate: true,
+    });
+  });
+
+  it('linked device offline: the recovery key is settled later, the set-up is ready anyway', async () => {
+    mockStore.loadDevice.mockResolvedValue(linked);
+    mockClient.ensureRecoveryKey.mockRejectedValue(new Error('offline'));
+    expect(await service.setUpSync()).toEqual({ kind: 'ready' });
+  });
+
+  it('syncNow learns the recovery key in the background once, never replacing it', async () => {
+    mockStore.loadDevice.mockResolvedValue(linked);
+    mockClient.sync.mockResolvedValue({
+      state: snapshot.state,
+      conflicts: [],
+      downloaded: false,
+      uploaded: false,
+      version: 4,
+    });
+    await service.forgetThisDevice();
+    await service.syncNow();
+    await waitForSync();
+    await service.syncNow();
+    await waitForSync();
+    expect(mockClient.ensureRecoveryKey).toHaveBeenCalledTimes(1);
+    expect(mockClient.ensureRecoveryKey).toHaveBeenCalledWith({
+      wrapKey: undefined,
+      passwordAccount: true,
+      mayRotate: false,
+    });
   });
 
   it('never uses the sync state of another user: it is forgotten, the budget stays', async () => {
@@ -340,22 +381,52 @@ describe('owner of the local budget (another user, or an account that already ha
 /** Lets the sync started without waiting (syncAfterChange) finish. */
 const waitForSync = () => new Promise(resolve => setTimeout(resolve, 0));
 
+describe('device removal', () => {
+  it('an email account gives its password: the new recovery key is sealed with it', async () => {
+    mockStore.loadDevice.mockResolvedValue(linked);
+    mockUnlock.mockResolvedValue(keys);
+    mockClient.revokeDevice.mockResolvedValue({ recoveryCode: 'NEW' });
+    // Never blocked by the password (E1): without it, the client drops the stale seal.
+    expect(await service.revokeDevice('d2')).toEqual({ recoveryCode: 'NEW' });
+    expect(mockClient.revokeDevice).toHaveBeenLastCalledWith('d2', {});
+    expect(mockUnlock).not.toHaveBeenCalled();
+    expect(await service.revokeDevice('d2', 'Fictif-2026')).toEqual({ recoveryCode: 'NEW' });
+    expect(mockUnlock).toHaveBeenCalledWith('a@moni.test', 'Fictif-2026');
+    expect(mockClient.revokeDevice).toHaveBeenCalledWith('d2', { sealWith: keys.wrapKey });
+  });
+});
+
+describe('recovery kit', () => {
+  it('shows the code this device keeps; learns it first when it does not know it yet', async () => {
+    mockStore.loadDevice.mockResolvedValue(linked);
+    mockClient.recoveryCode.mockResolvedValueOnce('KIT');
+    expect(await service.recoveryKit()).toBe('KIT');
+    mockClient.recoveryCode.mockResolvedValueOnce(null).mockResolvedValueOnce('LEARNED');
+    expect(await service.recoveryKit()).toBe('LEARNED');
+    expect(mockClient.ensureRecoveryKey).toHaveBeenLastCalledWith(
+      expect.objectContaining({ mayRotate: false }),
+    );
+  });
+});
+
 describe('account actions never wait for a stuck sync', () => {
   it('revokeDevice finishes while the automatic sync is blocked', async () => {
     mockStore.loadDevice.mockResolvedValue(linked);
-    mockClient.revokeDevice.mockResolvedValue(undefined);
+    mockUnlock.mockResolvedValue(keys);
+    mockClient.revokeDevice.mockResolvedValue({ recoveryCode: 'NEW' });
     const stuck = { request: jest.fn(() => new Promise(() => undefined)) };
     attachAccountSyncEngine(stuck as unknown as SyncEngine);
-    await expect(service.revokeDevice('d2')).resolves.toBeUndefined();
+    await expect(service.revokeDevice('d2', 'pw')).resolves.toEqual({ recoveryCode: 'NEW' });
     expect(stuck.request).toHaveBeenCalledWith('manual');
   });
 
   it('revokeDevice finishes while a direct sync never answers', async () => {
     mockStore.loadDevice.mockResolvedValue(linked);
-    mockClient.revokeDevice.mockResolvedValue(undefined);
+    mockUnlock.mockResolvedValue(keys);
+    mockClient.revokeDevice.mockResolvedValue({ recoveryCode: 'NEW' });
     let release: (value: unknown) => void = () => undefined;
     mockClient.sync.mockImplementation(() => new Promise((_, reject) => (release = reject)));
-    await expect(service.revokeDevice('d2')).resolves.toBeUndefined();
+    await expect(service.revokeDevice('d2', 'pw')).resolves.toEqual({ recoveryCode: 'NEW' });
     await waitForSync();
     expect(mockClient.sync).toHaveBeenCalled();
     release(new Error('offline')); // the sync in flight ends, for the next tests

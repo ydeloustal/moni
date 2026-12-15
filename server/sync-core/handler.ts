@@ -50,6 +50,7 @@ import {
 } from '@/features/sync/domain/crypto/deviceRequest';
 import { PAIRING_CONFIRMATION_LENGTH } from '@/features/sync/domain/crypto/pairing';
 import { parseRecoverySeal } from '@/features/sync/domain/crypto/recoverySeal';
+import { parseRecoveryShare } from '@/features/sync/domain/crypto/recoveryShare';
 import type { AccountSnapshot, StoredDeviceRequest, SyncRepository } from './repository';
 
 // Re-exported so that scripts/sync-edge-shared.mjs copies it next to the handler for the Edge Function.
@@ -82,6 +83,11 @@ export interface SyncHandlerOptions {
 /** Who is calling, as established by the caller before the request reaches the handler. */
 export interface RequestContext {
   userId?: string;
+  /**
+   * The caller's session may not read the password seal (Google session exempted from the TOTP of an
+   * account that has one, accountSecurity.withholdsSeal): it is answered as withheld.
+   */
+  withholdSeal?: boolean;
 }
 
 class HttpError extends Error {
@@ -156,6 +162,24 @@ function parseSealOrThrow(bytes: Uint8Array, accountId: string): Uint8Array {
 function decodeSeal(value: unknown, accountId: string): Uint8Array | null {
   if (value === null) return null;
   return parseSealOrThrow(decodeBinary(value, 'recovery seal', 1024), accountId);
+}
+
+/**
+ * Recovery key shared under the data key of `epoch` (SYNC_PROTOCOLE § 17): opaque, only its structure, its
+ * account and its epoch (the current one) are checked. A device trusts it only if it opens and matches the
+ * recovery keys of the signed log.
+ */
+function decodeShare(value: unknown, accountId: string, epoch: number): Uint8Array {
+  const bytes = decodeBinary(value, 'recovery share', 1024);
+  try {
+    const parsed = parseRecoveryShare(bytes);
+    if (bytesToHex(parsed.accountId) !== accountId) throw bad('recovery share for another account');
+    if (parsed.epoch !== epoch) throw bad('recovery share for another epoch');
+    return bytes;
+  } catch (error) {
+    if (error instanceof SyncFormatError) throw bad('recovery share');
+    throw error;
+  }
 }
 
 /**
@@ -286,6 +310,8 @@ export function createSyncHandler(options: SyncHandlerOptions) {
     }
 
     const recoverySeal = body.recoverySeal === undefined ? null : decodeSeal(body.recoverySeal, id);
+    const recoveryShare =
+      body.recoveryShare === undefined ? null : decodeShare(body.recoveryShare, id, 1);
     const account: AccountSnapshot = {
       id,
       userId,
@@ -294,6 +320,7 @@ export function createSyncHandler(options: SyncHandlerOptions) {
       confirmations: new Map(),
       head: { number: 1, hash: version.hash },
       recoverySeal,
+      recoveryShare,
     };
     const result = await repo.createAccount({
       account,
@@ -309,7 +336,7 @@ export function createSyncHandler(options: SyncHandlerOptions) {
   }
 
   /** A signed-in user's own account, so that a new device can choose between creating and recovering. */
-  async function accountStatus(userId: string | null) {
+  async function accountStatus(userId: string | null, withholdSeal = false) {
     if (!userId) throw new HttpError(403, 'forbidden', 'needs a signed-in user');
     const accountId = await repo.accountIdForUser(userId);
     const account = accountId ? await load(accountId, userId) : null;
@@ -320,7 +347,9 @@ export function createSyncHandler(options: SyncHandlerOptions) {
       accountId: account.id,
       logHead: logHeadOf(account.logState),
       statements: account.log.map(encodeBinary),
-      recoverySeal: account.recoverySeal ? encodeBinary(account.recoverySeal) : null,
+      recoverySeal:
+        account.recoverySeal && !withholdSeal ? encodeBinary(account.recoverySeal) : null,
+      ...(withholdSeal ? { sealWithheld: true } : {}),
     });
   }
 
@@ -400,9 +429,11 @@ export function createSyncHandler(options: SyncHandlerOptions) {
     if (statements.length === 0) throw bad('no statement');
     const added: string[] = [];
     let changesRecovery = false;
+    let rotates = false;
     for (const bytes of statements) {
       const statement = parseStatement(bytes);
       if (statement.body.kind === 'change-recovery') changesRecovery = true;
+      if (statement.body.kind === 'rotate-epoch') rotates = true;
       // Recovery-signed statements go through POST /v0/recovery only.
       if (
         statement.signer.kind !== 'device' ||
@@ -444,6 +475,14 @@ export function createSyncHandler(options: SyncHandlerOptions) {
     if (changesRecovery) recoverySeal = decodeSeal(body.recoverySeal ?? null, account.id);
     else if (body.recoverySeal !== undefined) throw bad('recovery seal without recovery change');
 
+    // The shared recovery key follows the epochs: a new one comes with a rotation only, for the new epoch.
+    // A recovery change without a new block deletes the old one (it holds the old key).
+    let recoveryShare: Uint8Array | null | undefined;
+    if (body.recoveryShare !== undefined) {
+      if (!rotates || logState.rotationPending) throw bad('recovery share without rotation');
+      recoveryShare = decodeShare(body.recoveryShare, account.id, logState.epoch);
+    } else if (changesRecovery) recoveryShare = null;
+
     let request: StoredDeviceRequest | null = null;
     if (body.deviceRequest !== undefined) {
       request = await openRequest(body.deviceRequest, account.id);
@@ -466,7 +505,15 @@ export function createSyncHandler(options: SyncHandlerOptions) {
       reserved = { ...request, status: 'approving', reservedAt: options.now() };
       if (!(await cas(reserved, request))) throw notFound();
     }
-    const change = { statements, wraps, confirmations, newDevices: added, logState, recoverySeal };
+    const change = {
+      statements,
+      wraps,
+      confirmations,
+      newDevices: added,
+      logState,
+      recoverySeal,
+      recoveryShare,
+    };
     let written: boolean;
     try {
       written = await repo.appendLog(account.id, head.seq, change);
@@ -639,10 +686,32 @@ export function createSyncHandler(options: SyncHandlerOptions) {
   }
 
   async function putRecoverySeal(account: LoadedAccount, body: Record<string, unknown>) {
-    if (account.logState.rotationPending) {
+    // Conditional on the log head (M1): a seal prepared before a recovery change (revocation meanwhile)
+    // would hold the old key; it is refused, the device reads the log again.
+    const expected = decodeLogHead(body.expectedHead);
+    const state = account.logState;
+    const moved = () => new HttpError(409, 'conflict', 'log moved', { logHead: logHeadOf(state) });
+    if (expected.seq !== state.head.seq || !equalBytes(expected.hash, state.head.hash))
+      throw moved();
+    if (state.rotationPending) {
       throw new HttpError(409, 'conflict', 'recovery change in progress');
     }
-    await repo.setRecoverySeal(account.id, decodeSeal(body.seal, account.id));
+    const seal = decodeSeal(body.seal, account.id);
+    if (!(await repo.setRecoverySeal(account.id, state.head.seq, seal))) throw moved();
+    return ok({ saved: true });
+  }
+
+  /** Shares the recovery key in force under the current data key, unless the log moved meanwhile (§ 17). */
+  async function putRecoveryShare(account: LoadedAccount, body: Record<string, unknown>) {
+    const expected = decodeLogHead(body.expectedHead);
+    const state = account.logState;
+    const moved = () => new HttpError(409, 'conflict', 'log moved', { logHead: logHeadOf(state) });
+    if (expected.seq !== state.head.seq || !equalBytes(expected.hash, state.head.hash)) {
+      throw moved();
+    }
+    if (state.rotationPending) throw new HttpError(409, 'conflict', 'rotation in progress');
+    const share = decodeShare(body.share, account.id, state.epoch);
+    if (!(await repo.setRecoveryShare(account.id, state.head.seq, share))) throw moved();
     return ok({ saved: true });
   }
 
@@ -758,7 +827,9 @@ export function createSyncHandler(options: SyncHandlerOptions) {
     const userId = userOf(context);
 
     if (key === `POST ${ROUTES.createAccount}`) return createAccount(body, userId);
-    if (key === `GET ${ROUTES.accountStatus}`) return accountStatus(userId);
+    if (key === `GET ${ROUTES.accountStatus}`) {
+      return accountStatus(userId, context.withholdSeal === true);
+    }
     if (key === `POST ${ROUTES.challenge}`) return challenge(body, userId);
     if (key === `POST ${ROUTES.session}`) return session(body, userId);
     if (key === `POST ${ROUTES.recovery}`) return recover(body, userId);
@@ -786,6 +857,16 @@ export function createSyncHandler(options: SyncHandlerOptions) {
       return approverAction(account, deviceId, requestMatch[1], requestMatch[2], body);
     }
     if (key === `POST ${ROUTES.recoverySeal}`) return putRecoverySeal(account, body);
+    if (key === `GET ${ROUTES.recoveryShare}`) {
+      // Both locks of the recovery key the account's devices may have to read or put back.
+      return ok({
+        share: account.recoveryShare ? encodeBinary(account.recoveryShare) : null,
+        seal:
+          account.recoverySeal && !context.withholdSeal ? encodeBinary(account.recoverySeal) : null,
+        ...(context.withholdSeal ? { sealWithheld: true } : {}),
+      });
+    }
+    if (key === `POST ${ROUTES.recoveryShare}`) return putRecoveryShare(account, body);
     if (key === `GET ${ROUTES.log}`) return getLog(account, url.searchParams);
     if (key === `POST ${ROUTES.log}`) return appendLog(account, deviceId, body);
     if (key === `GET ${ROUTES.wraps}`) {

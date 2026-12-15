@@ -21,6 +21,7 @@ export interface MemoryAccount {
   versions: Map<number, Uint8Array>;
   head: StoredHead;
   recoverySeal: Uint8Array | null;
+  recoveryShare: Uint8Array | null;
 }
 
 export interface MemoryStore {
@@ -56,6 +57,7 @@ export function memoryRepository(): SyncRepository & { store: MemoryStore } {
         confirmations: new Map(account.confirmations),
         head: account.head,
         recoverySeal: account.recoverySeal,
+        recoveryShare: account.recoveryShare,
       };
     },
     async accountIdForDevice(deviceId) {
@@ -87,6 +89,7 @@ export function memoryRepository(): SyncRepository & { store: MemoryStore } {
       change.confirmations.forEach((value, key) => account.confirmations.set(key, value));
       change.newDevices.forEach(id => store.devices.set(id, accountId));
       if (change.recoverySeal !== undefined) account.recoverySeal = change.recoverySeal;
+      if (change.recoveryShare !== undefined) account.recoveryShare = change.recoveryShare;
       return true;
     },
     async putVersion(accountId, expectedNumber, version, versionsKept) {
@@ -119,9 +122,17 @@ export function memoryRepository(): SyncRepository & { store: MemoryStore } {
     async deleteSession(key) {
       store.sessions.delete(key);
     },
-    async setRecoverySeal(accountId, seal) {
+    async setRecoverySeal(accountId, expectedSeq, seal) {
       const account = store.accounts.get(accountId);
-      if (account) account.recoverySeal = seal;
+      if (!account || account.logState.head.seq !== expectedSeq) return false;
+      account.recoverySeal = seal;
+      return true;
+    },
+    async setRecoveryShare(accountId, expectedSeq, share) {
+      const account = store.accounts.get(accountId);
+      if (!account || account.logState.head.seq !== expectedSeq) return false;
+      account.recoveryShare = share;
+      return true;
     },
     async saveDeviceRequest(request) {
       store.deviceRequests.set(request.id, { ...request });
@@ -168,6 +179,7 @@ export function storeContains(store: MemoryStore, marker: Uint8Array): boolean {
       ...account.versions.values(),
       ...account.confirmations.values(),
       ...(account.recoverySeal ? [account.recoverySeal] : []),
+      ...(account.recoveryShare ? [account.recoveryShare] : []),
     ];
     if (blobs.some(contains)) return true;
   }

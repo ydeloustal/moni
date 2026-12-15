@@ -1,0 +1,28 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls",
+      "delegate_permission/common.get_login_creds"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "fr.moni.app.dev",
+      "sha256_cert_fingerprints": [
+        "REMPLACER:SHA256:DU:CERTIFICAT:DE:SIGNATURE:DU:BUILD:DE:TEST (keytool -list -v ou bunx eas-cli credentials)"
+      ]
+    }
+  },
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls",
+      "delegate_permission/common.get_login_creds"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "fr.moni.app",
+      "sha256_cert_fingerprints": [
+        "REMPLACER:SHA256:DU:CERTIFICAT:DE:SIGNATURE:EAS:DE:PRODUCTION (et celui de Play App Signing si utilisé)"
+      ]
+    }
+  }
+]

@@ -25,6 +25,8 @@ export interface AccountSnapshot {
   head: StoredHead;
   /** Recovery key sealed by the password (opaque, SYNC_PROTOCOLE § 15), or null. */
   recoverySeal: Uint8Array | null;
+  /** Recovery key shared under an epoch's data key (opaque, SYNC_PROTOCOLE § 17), or null. */
+  recoveryShare: Uint8Array | null;
   /** State of `log` when the repository keeps it; otherwise the handler replays the log. */
   logState?: DeviceLogState;
 }
@@ -46,6 +48,8 @@ export interface LogAppend {
   logState: DeviceLogState;
   /** New recovery seal (null deletes it); undefined leaves it as it is. */
   recoverySeal?: Uint8Array | null;
+  /** New recovery share (null deletes it); undefined leaves it as it is. */
+  recoveryShare?: Uint8Array | null;
 }
 
 export interface StoredChallenge {
@@ -102,7 +106,14 @@ export interface SyncRepository {
   saveSession(key: string, session: StoredSession): Promise<void>;
   getSession(key: string): Promise<StoredSession | null>;
   deleteSession(key: string): Promise<void>;
-  setRecoverySeal(accountId: string, seal: Uint8Array | null): Promise<void>;
+  /** False, with nothing written, when the log head is no longer `expectedSeq` (a recovery change meanwhile). */
+  setRecoverySeal(
+    accountId: string,
+    expectedSeq: number,
+    seal: Uint8Array | null,
+  ): Promise<boolean>;
+  /** False, with nothing written, when the log head is no longer `expectedSeq` (a rotation meanwhile). */
+  setRecoveryShare(accountId: string, expectedSeq: number, share: Uint8Array): Promise<boolean>;
   saveDeviceRequest(request: StoredDeviceRequest): Promise<void>;
   /**
    * Compare-and-set: writes `next` only if the stored request still has the status, approver and nonce

@@ -1,0 +1,10 @@
+{
+  "name": "moni-passkey",
+  "version": "0.1.0",
+  "description": "PROTOTYPE: passkeys with the WebAuthn PRF extension (Credential Manager on Android, AuthenticationServices on iOS). Not linked into the app.",
+  "main": "index.ts",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "author": "Moni",
+  "homepage": "https://moni.local",
+  "private": true
+}

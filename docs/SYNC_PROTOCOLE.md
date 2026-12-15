@@ -99,12 +99,12 @@ tard, ce seront des clés Web Crypto non exportables.
 
 Chaque objet binaire commence par le même préfixe de 7 octets :
 
-| Champ            | Taille | Valeur                                                                                            |
-| ---------------- | ------ | ------------------------------------------------------------------------------------------------- |
-| `magic`          | 4      | `MNSY` (`4d 4e 53 59`)                                                                            |
-| `format_version` | 1      | `1`                                                                                               |
-| `object_type`    | 1      | `1` version, `2` déclaration, `3` enveloppe de clé, `4` offre d'appairage, `5` clé scellée (§ 15) |
-| `suite`          | 1      | `1` (§ 2)                                                                                         |
+| Champ            | Taille | Valeur                                                                                                                                |
+| ---------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `magic`          | 4      | `MNSY` (`4d 4e 53 59`)                                                                                                                |
+| `format_version` | 1      | `1`                                                                                                                                   |
+| `object_type`    | 1      | `1` version, `2` déclaration, `3` enveloppe de clé, `4` offre d'appairage, `5` clé scellée (§ 15), `6` clé de secours partagée (§ 17) |
+| `suite`          | 1      | `1` (§ 2)                                                                                                                             |
 
 **Règles** :
 
@@ -310,10 +310,14 @@ absence de nouveautés.
 3. Signer `GENESIS` (fiche, clés publiques de secours, époque 1, engagement de `DK_1`).
 4. Chiffrer `DK_1` pour la clé de secours (enveloppe signée par l'appareil).
 5. Chiffrer l'état courant en version 1.
-6. Afficher le code de secours et faire confirmer deux groupes, puis oublier `RK`.
-7. Envoyer le tout au serveur en une seule opération.
+6. Afficher le code de secours. **Depuis le 15/12/2026**, l'appareil garde `RK` dans son stockage sécurisé
+   (§ 17) au lieu de l'oublier.
+7. Envoyer le tout au serveur en une seule opération, avec `RK` partagée sous `DK_1` (§ 17).
 
 ### 9.2 Ajout d'un appareil par QR (appairage)
+
+> **15/12/2026** : plus proposé par aucun écran (le QR est réservé au transfert local du mode sans compte,
+> `ARCHITECTURE_CLES_COMPTE.md` § 4.4). Le code et ses tests restent une version, puis seront supprimés.
 
 1. Le nouvel appareil N crée ses paires de clés et un **secret d'appairage** aléatoire de 32 octets. Il affiche
    une **offre d'appairage** (type 4) : le préfixe, sa fiche et ce secret, soit 186 octets.
@@ -378,8 +382,10 @@ Depuis un appareil actif, ou avec le code de secours : `REVOKE_DEVICE(X)`, puis 
 - Le serveur refuse X dès que la déclaration est enregistrée.
 - **Limite** : X garde ce qu'il avait déjà lu, et les clés des époques passées.
 
-**[C] Codé le 14/12/2026** (`syncClient.revokeDevice`) : `REVOKE_DEVICE(X)` et `ROTATE_EPOCH` sont signés et
-envoyés **dans le même ajout** (pas d'état intermédiaire), avec les enveloppes de la nouvelle clé pour les seuls
+**[C] Codé le 14/12/2026, complété le 15/12/2026** (`syncClient.revokeDevice`) : `REVOKE_DEVICE(X)`,
+`CHANGE_RECOVERY` (X connaissait `RK`, § 17) et `ROTATE_EPOCH` sont signés et envoyés **dans le même ajout**
+(pas d'état intermédiaire), avec le nouveau bloc scellé (mot de passe exigé si le compte en a un) et la
+nouvelle `RK` partagée sous la nouvelle clé, avec les enveloppes de la nouvelle clé pour les seuls
 appareils restants et pour la clé de secours. La synchronisation suivante, lancée aussitôt par l'app, réécrit
 le budget dans la nouvelle époque. Testé : X est refusé (`revoked`), ses sessions tombent, aucune enveloppe de
 la nouvelle époque ne lui est destinée, et sa clé d'époque 1 n'ouvre pas la version suivante.
@@ -447,7 +453,8 @@ appareils et soumis au délai.
   - les tailles et les heures d'envoi ;
   - les adresses IP.
 - **Il voit aussi (14/12/2026)** : le bloc scellé de la clé de secours (§ 15, opaque), les demandes d'appareil
-  (fiches publiques, nonces, état, § 16), et les empreintes SHA-256 des codes de récupération 2FA.
+  (fiches publiques, nonces, état, § 16), et les empreintes SHA-256 des codes de récupération 2FA ; depuis le
+  15/12/2026, la clé de secours partagée (§ 17, opaque, avec son numéro d'époque).
 - **Il ne voit pas** : le contenu des budgets, les clés de données, la clé de secours ni les clés secrètes des
   appareils, **ni le mot de passe** (il reçoit `authSecret`, § 15).
 
@@ -519,6 +526,8 @@ Je ne peux pas faire réaliser cette relecture moi-même. Le choix du spécialis
     contre un serveur actif qui n'a qu'un essai par demande.
 15. `authSecret` envoyé au serveur : la séparation par HKDF de `authSecret` et `wrapKey` suffit-elle à ce que
     Supabase (ou une fuite de sa base) n'apprenne rien de `wrapKey` sans attaque par dictionnaire sur scrypt ?
+16. Clé de secours partagée sous la clé de données (§ 17) : dérivation HKDF par compte et par époque,
+    AES-256-GCM, et modèle « chaque appareil lié garde `RK` » (rotation de `RK` à chaque retrait).
 
 **Condition de gel** : le rapport est traité, les vecteurs sont régénérés, et ce document passe du statut
 « brouillon » au statut « figé ».
@@ -578,8 +587,9 @@ Le serveur vérifie seulement la structure et que `account_id` est celui du comp
   `wrapKey` ouvre le bloc, la nouvelle le scelle à nouveau (`POST /v0/recovery-seal`, session d'appareil). Le
   code de secours ne change pas.
 - **Mot de passe oublié** : le bloc ne s'ouvre plus. Un appareil déjà lié, dès qu'il connaît le nouveau mot
-  de passe, **remplace la clé de secours** (`ensureRecoverySeal` → `CHANGE_RECOVERY` + rotation + nouveau bloc)
-  et montre le **nouveau code de secours** une fois. Sans appareil lié : le code de secours (le bloc est alors
+  de passe, **rescelle la même `RK`** qu'il garde (§ 17, depuis le 15/12/2026 : pas de nouveau code). Un
+  appareil qui ne la connaît pas encore (lié avant) **remplace la clé de secours** (`CHANGE_RECOVERY` +
+  rotation + nouveau bloc) et propose le nouveau code. Sans appareil lié : le code de secours (le bloc est alors
   refait avec la même `RK`), ou une demande approuvée par un autre appareil (§ 16) suivie du remplacement.
 - **Comptes existants** (bêta d'avant le 15/12/2026, mot de passe brut chez Supabase) : **aucun repli** vers le
   mot de passe brut, qui ne quitte jamais l'appareil (un serveur hostile répondant « identifiants invalides »
@@ -597,8 +607,9 @@ passe ou le code de secours ») et peut être retiré.
 
 ## 16. Demande d'appareil approuvée par un autre appareil (14/12/2026)
 
-Pour les comptes Google (pas de mot de passe) et quand le bloc du § 15 ne s'ouvre plus. Le QR du § 9.2 reste
-disponible en option avancée.
+Pour les comptes Google (pas de mot de passe) et quand le bloc du § 15 ne s'ouvre plus. **Depuis le
+15/12/2026, dernier recours seulement** : l'écran la propose derrière « Je n'arrive pas à retrouver mes
+données », après le mot de passe et le kit de secours. Le QR du § 9.2 n'est plus proposé.
 
 1. Le nouvel appareil N crée ses paires et un nonce `nN` (32 octets). Il envoie sa fiche et l'engagement
    `SHA-256("MNSY/1/device-request-commit" ‖ nN)` (`POST /v0/device-requests`, utilisateur connecté). Valable
@@ -636,3 +647,88 @@ différents ; nonce de A modifié après coup → le code de N ne change pas.
 
 **Limite** : 20 bits, adaptés à une comparaison humaine immédiate ; ils ne protègent pas un utilisateur qui
 autorise sans comparer. L'écran le demande explicitement.
+
+## 17. Clé de secours gardée par les appareils liés (15/12/2026)
+
+But (`ARCHITECTURE_CLES_COMPTE.md` étape 2) : `RK` devient la clé du compte. Chaque appareil lié la garde dans
+son stockage sécurisé (trousseau iOS/Android « cet appareil seulement » ; Web : stockage du site, comme ses
+autres clés), à côté de ses clés. Elle sert à reposer les serrures (bloc scellé du § 15, bloc partagé
+ci-dessous), à réafficher le kit de secours, et elle est remplacée à chaque retrait d'appareil. Aucun
+changement des objets existants du format 1 ; un objet ajouté.
+
+### 17.1 Clé de secours partagée (`recoveryShare.ts`, type 6, 87 octets)
+
+| Champ        | Taille | Contenu                                                                     |
+| ------------ | ------ | --------------------------------------------------------------------------- |
+| préfixe      | 7      | `object_type = 6`                                                           |
+| `account_id` | 16     |                                                                             |
+| `epoch`      | 4      | Époque dont la clé de données protège le bloc (≥ 1)                         |
+| `nonce`      | 12     | Aléatoire (générateur du système), nouveau à chaque bloc                    |
+| `ciphertext` | 48     | AES-256-GCM(`K`, `nonce`, données associées = les 27 premiers octets, `RK`) |
+
+```
+K = HKDF-SHA-256(DK_epoch, sel vide, "MNSY/1/recovery-share-key" ‖ account_id ‖ u32(epoch), 32)
+```
+
+- Seuls les détenteurs de `DK_epoch` l'ouvrent : les appareils actifs de l'époque (et `RK` elle-même, par
+  l'enveloppe de secours). Un appareil retiré ne reçoit jamais la clé de l'époque suivante.
+- Le client ne fait confiance à la `RK` ouverte que si les clés de secours qui en dérivent sont **celles du
+  journal signé** (même règle qu'au § 15) : un serveur qui sert un vieux bloc ou un bloc d'un autre compte
+  n'obtient rien.
+- Testé : vecteur Web Crypto (HKDF puis AES-GCM), toute modification détectée (époque comprise), autre clé,
+  autre compte.
+
+### 17.2 Stockage et routes
+
+- `sync.accounts.recovery_share` (migration additive `20261215200000_recovery_share.sql`) : un bloc par
+  compte, le plus récent.
+- `POST /v0/accounts` : champ facultatif `recoveryShare` (époque 1).
+- `POST /v0/log` : champ `recoveryShare` accepté **seulement** avec un `ROTATE_EPOCH`, pour la nouvelle
+  époque. Un `CHANGE_RECOVERY` sans nouveau bloc efface l'ancien (il contient l'ancienne clé).
+- `GET /v0/recovery-share` (session d'appareil) : `{ share, seal }` (le bloc scellé du § 15 aussi : un
+  appareil doit savoir s'il existe).
+- `POST /v0/recovery-share` (session d'appareil) : `{ share, expectedHead }`, écrit seulement si le journal
+  n'a pas bougé et si aucune rotation n'est en attente, pour l'époque courante.
+
+### 17.3 Parcours
+
+- **Création** : le premier appareil garde `RK` et envoie le bloc de l'époque 1.
+- **Ajout par mot de passe ou code de secours** : l'appareil connaît `RK` (il vient de l'utiliser), la garde,
+  et repose les serrures si besoin.
+- **Ajout par approbation** : l'appareil apprend `RK` du bloc partagé (`ensureRecoveryKey`).
+- **Rotation** (retrait, départ, garde-fou) : l'appareil qui la fait partage `RK` sous la nouvelle clé s'il la
+  connaît ; sinon un appareil qui la connaît le fera à sa prochaine vérification.
+- **« Voir mon kit de secours »** : le code de `RK` (si c'est la clé en vigueur d'après le journal), après le
+  mot de passe (compte e-mail, vérifié par `authSecret`) ou le déverrouillage de l'app (code Moni, sinon
+  verrouillage du téléphone).
+
+### 17.4 Migration des appareils liés avant le 15/12/2026 (`ensureRecoveryKey`)
+
+Dans l'ordre, sans jamais affaiblir une serrure :
+
+1. apprendre `RK` du bloc partagé, ou du bloc scellé si le mot de passe vient d'être saisi ;
+2. la connaissant : la partager sous la clé de données courante, resceller avec le mot de passe saisi si le
+   bloc manque ou a été fait pour un autre mot de passe (même `RK`, pas de nouveau code) ;
+3. ne pouvant pas l'apprendre : **une** rotation (`CHANGE_RECOVERY` + `ROTATE_EPOCH`, nouveau bloc scellé et
+   nouveau bloc partagé dans le même envoi), **seulement** si toutes les serrures peuvent être refaites : avec
+   le mot de passe en mémoire pour un compte e-mail ou dès qu'un bloc scellé existe ; à l'ouverture du compte
+   pour un compte sans mot de passe. Sans mot de passe alors qu'il en faut un : rien n'est fait. Le client
+   refuse aussi toute rotation de `RK` de migration ou de renouvellement sans `sealWith` quand le serveur garde
+   (ou cache) un bloc scellé (`needs-password`) ; seul le retrait d'appareil peut le supprimer (§ 17.5) : une serrure mot de passe ne disparaît jamais, et ne pointe jamais vers une ancienne
+   `RK`. Les autres appareils apprennent la nouvelle `RK` du bloc partagé : pas de rotations en cascade.
+   La vérification en arrière-plan (synchro) n'en fait jamais : un nouveau kit n'est créé que là où il peut
+   être proposé (écran du compte), sans bloquer.
+
+### 17.5 Retrait d'un appareil
+
+L'appareil retiré connaissait `RK` : `REVOKE_DEVICE` + `CHANGE_RECOVERY` + `ROTATE_EPOCH` dans un seul ajout,
+avec le bloc partagé sous la nouvelle clé et, si le mot de passe est donné, le bloc scellé refait. **Jamais
+bloqué par le mot de passe** : sans lui, le bloc scellé est supprimé dans le même ajout et reposé par
+`ensureRecoveryKey` à la prochaine saisie du mot de passe. `POST /v0/recovery-seal` exige `expectedHead` et
+n'écrit que si le journal n'a pas bougé (écriture conditionnelle sur `log_seq`). Une session Google exemptée
+du TOTP d'un compte qui en a un ne reçoit pas le bloc scellé (`sealWithheld`).
+Testé (`server/sync-dev/__tests__/recoveryKey.test.ts`, e2e) : l'appareil retiré, avec l'ancienne `RK`, ne
+peut plus se réajouter (`RECOVERY_ADD_DEVICE` signé par l'ancienne clé refusé par le client et par le
+serveur), n'ouvre ni l'enveloppe de secours ni le bloc partagé de la nouvelle époque ; l'appareil restant
+apprend la nouvelle `RK`. Le départ volontaire (déconnexion) ne change pas `RK` : l'appareil l'efface avec
+ses autres clés.

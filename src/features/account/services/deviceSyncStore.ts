@@ -1,6 +1,7 @@
 /**
  * Where this device keeps its part of the sync (SyncStore):
- * - the secrets (signing and key-exchange keys, data keys) in the system keychain only;
+ * - the secrets (signing and key-exchange keys, data keys, the account's recovery key since 15/12/2026) in
+ *   the system keychain only (Web: the site's storage, like the device's other keys);
  * - the public part (account, device record, signed log, last agreed version and its budget) through the
  *   BudgetRepository, next to the budget itself.
  *
@@ -10,6 +11,8 @@
  */
 import { encodeBinary } from '@/features/sync/domain/api';
 import { equalBytes } from '@/features/sync/domain/crypto/bytes';
+import { replayDeviceLog } from '@/features/sync/domain/crypto/deviceLog';
+import { deriveRecoveryKeys } from '@/features/sync/domain/crypto/recoveryCode';
 import type { LinkedDevice, PendingPairing, SyncStore } from '@/features/sync/services/syncStore';
 import { secureStorage } from '@/services/secure/secureStorage';
 import type { BudgetRepository } from '@/services/storage/types';
@@ -58,6 +61,8 @@ interface SecretPart {
   signSecret: string;
   kemSecret: string;
   dataKeys: Record<string, string>;
+  /** The account's recovery key RK (SYNC_PROTOCOLE § 17); absent before this device learned it. */
+  recoveryKey?: string;
 }
 
 const encodeRecord = (r: LinkedDevice['record']): StoredRecord => ({
@@ -131,6 +136,7 @@ export function deviceSyncStore(repository: BudgetRepository): SyncStore & {
             ...(pub.synced.epoch ? { epoch: pub.synced.epoch } : {}),
           }
         : null,
+      ...(secret.recoveryKey ? { recoveryKey: bin(secret.recoveryKey) } : {}),
     };
   }
 
@@ -162,12 +168,32 @@ export function deviceSyncStore(repository: BudgetRepository): SyncStore & {
       device.log.every((statement, i) => equalBytes(statement, stored.log[i]));
     const newerSynced =
       stored.synced && (!device.synced || stored.synced.number > device.synced.number);
+    const log = longerLog ? stored.log : device.log;
     return {
       ...device,
-      log: longerLog ? stored.log : device.log,
+      log,
       dataKeys: { ...stored.dataKeys, ...device.dataKeys },
       synced: newerSynced ? stored.synced : device.synced,
+      ...recoveryKeyOf(device.recoveryKey, stored.recoveryKey, log),
     };
+  }
+
+  /**
+   * The recovery key to keep: never forgotten by a write prepared before it was learned, and, when two
+   * operations disagree (a recovery change meanwhile), the one the signed log has in force.
+   */
+  function recoveryKeyOf(
+    mine: Uint8Array | undefined,
+    stored: Uint8Array | undefined,
+    log: Uint8Array[],
+  ): { recoveryKey?: Uint8Array } {
+    if (!mine || !stored || equalBytes(mine, stored)) {
+      const key = mine ?? stored;
+      return key ? { recoveryKey: key } : {};
+    }
+    const inForce = replayDeviceLog(log).recovery.signPublic;
+    const key = [mine, stored].find(k => equalBytes(deriveRecoveryKeys(k).signPublic, inForce));
+    return { recoveryKey: key ?? mine };
   }
 
   return {
@@ -227,6 +253,7 @@ export function deviceSyncStore(repository: BudgetRepository): SyncStore & {
           dataKeys: Object.fromEntries(
             Object.entries(device.dataKeys).map(([epoch, key]) => [epoch, b64(key)]),
           ),
+          ...(device.recoveryKey ? { recoveryKey: b64(device.recoveryKey) } : {}),
         };
         const pub: PublicPart = {
           version: 1,

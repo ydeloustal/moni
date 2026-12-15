@@ -1,6 +1,6 @@
 /**
- * Security: the app lock (always), then, for a signed-in Moni account, the second factor, the devices,
- * the password and the recovery code.
+ * Security: the app lock (always), then, for a signed-in Moni account, the second factor (email accounts
+ * only), the devices, the password and the recovery kit (shown again after a confirmation, or replaced).
  */
 import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
@@ -9,13 +9,16 @@ import { LockSettings } from '@/features/lock/components/LockSettings';
 import { accountsEnabled } from '@/services/backend/config';
 import { space } from '@/theme';
 import { DeviceRequestsCard } from '../components/DeviceRequestsCard';
+import { ConfirmIdentity } from '../components/ConfirmIdentity';
 import { DevicesCard } from '../components/DevicesCard';
+import { ForgotPasswordCard } from '../components/ForgotPasswordCard';
+import { KitReminder } from '../components/KitReminder';
 import { PasswordCard } from '../components/PasswordCard';
 import { RecoveryCodeCard } from '../components/RecoveryCodeCard';
 import { TwoFactorCard } from '../components/TwoFactorCard';
 import { useAction } from '../components/useAction';
-import { currentStep, type AuthStep } from '../services/authService';
-import { renewRecoveryCode, syncStatus } from '../services/syncService';
+import { confirmPassword, currentStep, type AuthStep } from '../services/authService';
+import { recoveryKit, renewRecoveryCode, syncStatus } from '../services/syncService';
 
 export function SecurityScreen() {
   return (
@@ -31,7 +34,9 @@ export function SecurityScreen() {
 function AccountSecurity() {
   const [step, setStep] = useState<AuthStep | null>(null);
   const [linked, setLinked] = useState(false);
-  const [recoveryCode, setRecoveryCode] = useState<string | null>(null);
+  const [recoveryCode, setRecoveryCode] = useState<{ code: string; renewed: boolean } | null>(null);
+  const [showing, setShowing] = useState(false);
+  const [kitMissing, setKitMissing] = useState(false);
   const [devicesKey, setDevicesKey] = useState(0);
   const [password, setPassword] = useState('');
   const { busy, error, run } = useAction();
@@ -79,25 +84,78 @@ function AccountSecurity() {
     );
     if (result) {
       setPassword('');
-      setRecoveryCode(result.recoveryCode);
+      setRecoveryCode({ code: result.recoveryCode, renewed: true });
     }
   }
+
+  /** « Voir mon kit de secours », after the password (email account) or the app unlock. */
+  async function showKit(typed?: string) {
+    setKitMissing(false);
+    const code = await run(async () => {
+      if (step?.kind === 'signed-in' && step.passwordAccount) {
+        await confirmPassword(typed ?? '');
+      }
+      return (await recoveryKit()) ?? '';
+    });
+    if (code === undefined) return;
+    setShowing(false);
+    if (code) setRecoveryCode({ code, renewed: false });
+    else setKitMissing(true);
+  }
+
+  const renewedCode = (code: string) => setRecoveryCode({ code, renewed: true });
 
   return (
     <>
       {recoveryCode ? (
-        <RecoveryCodeCard code={recoveryCode} onDone={() => setRecoveryCode(null)} />
+        <RecoveryCodeCard
+          code={recoveryCode.code}
+          renewed={recoveryCode.renewed}
+          onDone={() => setRecoveryCode(null)}
+        />
       ) : null}
-      <TwoFactorCard />
+      {/* The TOTP protects the password sign-in only: no option for a Google-only account. */}
+      {step.passwordAccount ? <TwoFactorCard /> : null}
       <DeviceRequestsCard onChanged={() => setDevicesKey(k => k + 1)} />
-      <DevicesCard refreshKey={devicesKey} />
-      {step.passwordAccount ? <PasswordCard onRecoveryCode={setRecoveryCode} /> : null}
+      <DevicesCard
+        refreshKey={devicesKey}
+        passwordAccount={step.passwordAccount === true}
+        onRecoveryCode={renewedCode}
+      />
+      {step.passwordAccount ? <PasswordCard onRecoveryCode={renewedCode} /> : null}
+      {step.passwordAccount ? (
+        <ForgotPasswordCard email={step.email} onRecoveryCode={renewedCode} />
+      ) : null}
       {linked ? (
         <Card
-          title="Code de secours"
-          subtitle="Il permet de retrouver ton budget sans aucun de tes appareils. Perdu, ou vu par quelqu’un d’autre ? Remplace-le."
+          title="Kit de secours"
+          subtitle="Ton code de secours permet de retrouver ton budget sans aucun de tes appareils. Tu peux le revoir ici ; perdu, ou vu par quelqu’un d’autre ? Remplace-le."
         >
           <Stack gap={space.sm}>
+            {step.passwordAccount || recoveryCode || showing ? null : (
+              <KitReminder refreshKey={recoveryCode} onShow={() => setShowing(true)} />
+            )}
+            {showing ? (
+              <ConfirmIdentity
+                passwordAccount={step.passwordAccount === true}
+                label="Afficher mon kit de secours"
+                busy={busy}
+                onConfirmed={typed => void showKit(typed)}
+                onCancel={() => setShowing(false)}
+              />
+            ) : (
+              <Button
+                label="Voir mon kit de secours"
+                onPress={() => setShowing(true)}
+                testID="recovery-kit-show"
+              />
+            )}
+            {kitMissing ? (
+              <Banner
+                tone="info"
+                title="Cet appareil ne connaît pas encore ton kit de secours. Ouvre Réglages → Compte Moni (avec ton mot de passe pour un compte e-mail), puis réessaie."
+              />
+            ) : null}
             {step.passwordAccount ? (
               <TextField
                 label="Ton mot de passe"

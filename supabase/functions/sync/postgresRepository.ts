@@ -37,7 +37,7 @@ export function postgresRepository(sql: Sql): SyncRepository {
   return {
     async getAccount(id) {
       const [account] = await sql`
-        select id, user_id, version_number, version_hash, recovery_seal
+        select id, user_id, version_number, version_hash, recovery_seal, recovery_share
         from sync.accounts where id = ${id}`;
       if (!account) return null;
       const [log, wraps, confirmations] = await Promise.all([
@@ -53,6 +53,7 @@ export function postgresRepository(sql: Sql): SyncRepository {
         confirmations: new Map(confirmations.map(row => [row.device_id, bytes(row.confirmation)])),
         head: { number: account.version_number, hash: bytes(account.version_hash) },
         recoverySeal: account.recovery_seal ? bytes(account.recovery_seal) : null,
+        recoveryShare: account.recovery_share ? bytes(account.recovery_share) : null,
       };
       return snapshot;
     },
@@ -72,9 +73,9 @@ export function postgresRepository(sql: Sql): SyncRepository {
         await sql.begin(async tx => {
           await tx`
             insert into sync.accounts
-              (id, user_id, log_seq, version_number, version_hash, recovery_seal)
+              (id, user_id, log_seq, version_number, version_hash, recovery_seal, recovery_share)
             values (${account.id}, ${account.userId}, ${logState.head.seq}, ${account.head.number},
-                    ${account.head.hash}, ${account.recoverySeal})`;
+                    ${account.head.hash}, ${account.recoverySeal}, ${account.recoveryShare})`;
           await tx`
             insert into sync.log_statements (account_id, seq, statement)
             values (${account.id}, 0, ${account.log[0]})`;
@@ -122,6 +123,11 @@ export function postgresRepository(sql: Sql): SyncRepository {
           if (change.recoverySeal !== undefined) {
             await tx`
               update sync.accounts set recovery_seal = ${change.recoverySeal}
+              where id = ${accountId}`;
+          }
+          if (change.recoveryShare !== undefined) {
+            await tx`
+              update sync.accounts set recovery_share = ${change.recoveryShare}
               where id = ${accountId}`;
           }
           return true;
@@ -199,10 +205,22 @@ export function postgresRepository(sql: Sql): SyncRepository {
       await sql`delete from sync.sessions where key = ${key}`;
     },
 
-    async setRecoverySeal(accountId, seal) {
-      await sql`
+    async setRecoverySeal(accountId, expectedSeq, seal) {
+      // Conditional on the log head: a seal of a key replaced meanwhile is never written (M1).
+      const rows = await sql`
         update sync.accounts set recovery_seal = ${seal}, updated_at = now()
-        where id = ${accountId}`;
+        where id = ${accountId} and log_seq = ${expectedSeq}
+        returning id`;
+      return rows.length === 1;
+    },
+
+    async setRecoveryShare(accountId, expectedSeq, share) {
+      // Conditional on the log head: a block for an epoch that a rotation just closed is never written.
+      const rows = await sql`
+        update sync.accounts set recovery_share = ${share}, updated_at = now()
+        where id = ${accountId} and log_seq = ${expectedSeq}
+        returning id`;
+      return rows.length === 1;
     },
 
     async saveDeviceRequest(request) {

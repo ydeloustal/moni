@@ -1,6 +1,8 @@
 /**
  * Moni account sign-in (Supabase Auth): email + password or Google, then the authenticator app (TOTP) only
- * for users who turned it on (optional since 14/12/2026). Emails carry 6-digit codes typed in the app.
+ * for users who turned it on (optional since 14/12/2026), and only after a password sign-in: a Google
+ * sign-in never asks for it (the factor is kept, simply not required; secondFactor.ts). Emails carry
+ * 6-digit codes typed in the app.
  *
  * Email accounts: the password never leaves the device. scrypt + HKDF turn it into `authSecret`, sent to
  * Supabase in its place, and `wrapKey`, which opens the recovery key sealed on the server so that a new
@@ -16,6 +18,7 @@ import {
   normalizeEmail,
   type PasswordKeys,
 } from '@/features/sync/domain/crypto/passwordKeys';
+import { totpAppliesTo } from '@/features/sync/domain/secondFactor';
 import { googleIdToken, googleSignInAvailable, googleSignOut } from '@/services/backend/google';
 import { passwordIsCorrect, supabase } from '@/services/backend/supabase';
 import { syncTransport } from '@/services/backend/syncTransport';
@@ -24,9 +27,12 @@ import { passwordSession } from './passwordSession';
 export type AuthStep =
   /** Nobody signed in on this device. */
   | { kind: 'signed-out' }
-  /** Signed in with the password (or Google): the authenticator app's code is required. */
+  /** Signed in with the password: the authenticator app's code is required (never after Google). */
   | { kind: 'totp-required'; email: string }
-  /** Fully signed in. `passwordAccount`: email + password (false for Google). */
+  /**
+   * Fully signed in. `passwordAccount`: the account has an email + password identity (false for an account
+   * that only signs in with Google; true for a mixed account, whatever the sign-in used now).
+   */
   | { kind: 'signed-in'; email: string; userId: string; passwordAccount?: boolean };
 
 export class AuthError extends Error {
@@ -107,8 +113,13 @@ export async function currentStep(): Promise<AuthStep> {
   if (!session) return { kind: 'signed-out' };
   const email = session.user.email ?? '';
   const level = await auth().mfa.getAuthenticatorAssuranceLevel();
-  // 2FA is optional: aal2 is needed only when a verified factor exists (nextLevel says so).
-  if (level.data?.currentLevel !== 'aal2' && level.data?.nextLevel === 'aal2') {
+  // 2FA is optional: aal2 is needed only when a verified factor exists (nextLevel says so), and only for a
+  // session opened with the password (amr), never for a Google one. Unknown methods: the code is asked.
+  if (
+    level.data?.currentLevel !== 'aal2' &&
+    level.data?.nextLevel === 'aal2' &&
+    totpAppliesTo(level.data?.currentAuthenticationMethods)
+  ) {
     return { kind: 'totp-required', email };
   }
   const providers = (session.user.app_metadata?.providers as string[] | undefined) ?? [

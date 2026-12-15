@@ -2,9 +2,12 @@
  * The account sync seen from the app:
  * - set-up after sign-in, without manual step: first device → the account is created (the local budget is
  *   version 1); new device of an email account → it joins with the password (sealed recovery key); otherwise
- *   a request to another device (6-digit code), the recovery code, or the QR code;
+ *   the recovery code, or as a last resort a request to another device (6-digit code);
  * - the sync itself, which merges the server's budget into the local one;
- * - devices (list, revocation), recovery code renewal, password change, sign-out.
+ * - devices (list, revocation), recovery code renewal, password change, sign-out;
+ * - the account's recovery key kept by every linked device (SYNC_PROTOCOLE § 17): learned or put back at
+ *   set-up, replaced once for devices linked before it when every lock can be redone, replaced at each
+ *   revocation, and shown again on request (« Voir mon kit de secours »).
  *
  * The sync state belongs to one Moni user: signing out forgets it (the budget stays on the device), and a
  * state left by another user is never used. The local budget has an owner too (deviceSyncStore): it never
@@ -38,6 +41,7 @@ import { confirmPassword, signOut as closeSession, unlockWithPassword } from './
 import { hasAccountSyncEngine, requestAccountSync } from '../sync/accountSync';
 import { markAppliedBySync } from '../sync/syncOrigin';
 import { deviceSyncStore } from './deviceSyncStore';
+import { markKitNoted } from './kitReminder';
 import { passwordSession } from './passwordSession';
 
 const store = deviceSyncStore(repository);
@@ -128,7 +132,8 @@ export async function syncStatus(): Promise<SyncStatus> {
 
 /** Where the set-up after sign-in ended. `recoveryCode`: a new code, to show once. */
 export type SyncSetup =
-  | { kind: 'ready'; recoveryCode?: string }
+  /** `renewed`: the code replaced an older one (device linked before 15/12/2026, § 17). */
+  | { kind: 'ready'; recoveryCode?: string; renewed?: boolean }
   /** The account exists on another device and this one could not join on its own. */
   | { kind: 'needs-device'; passwordAccount: boolean; passwordKnown: boolean }
   /**
@@ -208,10 +213,10 @@ export async function setUpSync(choice?: BudgetChoice): Promise<SyncSetup> {
 
   if (await store.loadDevice()) {
     await store.setBudgetOwner(user.id);
-    // Email account: make sure a new device can join with the password (older account, reset password).
-    const renewed = keys ? await sync().ensureRecoverySeal(keys.wrapKey) : null;
-    if (renewed) syncAfterChange();
-    return renewed ? { kind: 'ready', recoveryCode: renewed.recoveryCode } : { kind: 'ready' };
+    // The recovery key and its locks (password seal, block shared with the devices); a device linked
+    // before 15/12/2026 replaces the key once when every lock can be redone: the new kit is offered.
+    const renewed = await settleRecoveryKey(keys?.wrapKey, passwordAccount, true);
+    return renewed ? { kind: 'ready', recoveryCode: renewed, renewed: true } : { kind: 'ready' };
   }
 
   const accountExists = (await accountOnServer()) !== null;
@@ -233,6 +238,7 @@ export async function setUpSync(choice?: BudgetChoice): Promise<SyncSetup> {
       );
       // Version 1 is the local budget itself: nothing left to adopt.
       await store.setAdoptBase(null);
+      await markKitNoted(false);
       return { kind: 'ready', recoveryCode };
     } catch (error) {
       // Another device of the same user created the account meanwhile: join it instead.
@@ -265,15 +271,42 @@ async function isPasswordAccount(): Promise<boolean> {
   return providers.includes('email');
 }
 
-/** After joining another way: seals the recovery key for the password when it is known. */
+/** After joining another way: learns the recovery key, and seals it for the password when it is known. */
 async function afterJoin(): Promise<{ recoveryCode?: string }> {
   syncAfterChange();
   const user = await signedInUser();
   const keys = user ? passwordSession.keysFor(user.email) : null;
-  if (!keys) return {};
-  const renewed = await sync().ensureRecoverySeal(keys.wrapKey);
-  if (renewed) syncAfterChange();
-  return renewed ? { recoveryCode: renewed.recoveryCode } : {};
+  const renewed = await settleRecoveryKey(
+    keys?.wrapKey,
+    keys !== null || (await isPasswordAccount()),
+    true,
+  );
+  return renewed ? { recoveryCode: renewed } : {};
+}
+
+/** Set once this run has made sure of the recovery key (background check, see syncNow). */
+let recoveryKeySettled = false;
+
+/**
+ * Best effort (offline, older server: tried again at the next set-up): this device learns the recovery
+ * key or puts its locks back; with `mayRotate`, a device that cannot learn it replaces it once (only when
+ * every lock can be redone). Returns the new recovery code when it changed, to offer once.
+ */
+async function settleRecoveryKey(
+  wrapKey: Uint8Array | undefined,
+  passwordAccount: boolean,
+  mayRotate: boolean,
+): Promise<string | null> {
+  try {
+    const outcome = await sync().ensureRecoveryKey({ wrapKey, passwordAccount, mayRotate });
+    if (outcome.state === 'ok' || outcome.state === 'rotated') recoveryKeySettled = true;
+    if (outcome.state !== 'rotated') return null;
+    syncAfterChange();
+    await markKitNoted(false);
+    return outcome.recoveryCode;
+  } catch {
+    return null;
+  }
 }
 
 /** First device, by hand (kept for compatibility): the current budget becomes the first version. */
@@ -348,7 +381,12 @@ export async function incomingDeviceRequests(): Promise<IncomingDeviceRequest[]>
 export const approveDeviceRequest = (id: string) => sync().approveDeviceRequest(id);
 export const declineDeviceRequest = (id: string) => sync().declineDeviceRequest(id);
 
-/** New device: the QR code to show to a device already in the account (advanced). */
+/*
+ * QR pairing (SYNC_PROTOCOLE § 9.2): no longer used by any screen since 15/12/2026, the QR code is for the
+ * no-account mode only (docs/ARCHITECTURE_CLES_COMPTE.md § 4.4). Kept, tested, for one version, then removed.
+ */
+
+/** New device: the QR code to show to a device already in the account. Unused by the UI. */
 export async function createPairingOffer(): Promise<string> {
   const user = await signedInUser();
   if (!user) throw new Error('Signed out.');
@@ -356,13 +394,13 @@ export async function createPairingOffer(): Promise<string> {
   await assertBudgetSettled(user.id);
   return sync().createPairingOffer();
 }
-/** New device: "paired" once the other device approved. */
+/** New device: "paired" once the other device approved. Unused by the UI (QR pairing). */
 export async function completePairing(): Promise<'paired' | 'waiting'> {
   const result = await sync().completePairing();
   if (result === 'paired') await afterJoin();
   return result;
 }
-/** Device already in the account: adds the device whose QR code was scanned. */
+/** Device already in the account: adds the device whose QR code was scanned. Unused by the UI. */
 export const approvePairing = (offer: string) => sync().approvePairing(offer);
 
 /* ---------- devices and keys (Security page) ---------- */
@@ -378,10 +416,64 @@ export async function listDevices(): Promise<DeviceInfo[]> {
   }
 }
 
-/** Revokes a device, then writes the budget with the new key at once. */
-export async function revokeDevice(deviceId: string): Promise<void> {
-  await sync().revokeDevice(deviceId);
+/**
+ * Revokes a device, then writes the budget with the new key at once. The removed device knew the recovery
+ * key: it is replaced in the same operation. Never blocked by the password (E1): with it (email account),
+ * the new key is sealed for the password sign-in at once; without it, the password seal is deleted and put
+ * back automatically the next time the password is typed (setUpSync → ensureRecoveryKey). The screen
+ * confirms first (password or app unlock). Returns the new recovery code, to offer.
+ */
+export async function revokeDevice(
+  deviceId: string,
+  password?: string,
+): Promise<{ recoveryCode: string }> {
+  const user = await signedInUser();
+  if (!user) throw new Error('Signed out.');
+  const sealWith = password ? (await unlockWithPassword(user.email, password)).wrapKey : undefined;
+  const result = await sync().revokeDevice(deviceId, sealWith ? { sealWith } : {});
   syncAfterChange();
+  await markKitNoted(false);
+  return result;
+}
+
+/**
+ * After « Mot de passe oublié » from Security (still signed in): the new password puts the password seal
+ * back (same recovery key when this device knows it). Returns a new recovery code only if it had to change.
+ */
+export async function repairPasswordLock(): Promise<{ recoveryCode?: string }> {
+  const user = await signedInUser();
+  const keys = user ? passwordSession.keysFor(user.email) : null;
+  if (!keys || !(await store.loadDevice())) return {};
+  const outcome = await sync().ensureRecoveryKey({
+    wrapKey: keys.wrapKey,
+    passwordAccount: true,
+    mayRotate: true,
+  });
+  if (outcome.state !== 'rotated') return {};
+  syncAfterChange();
+  await markKitNoted(false);
+  return { recoveryCode: outcome.recoveryCode };
+}
+
+/**
+ * « Voir mon kit de secours » (after the confirmation asked by the screen): the recovery code in force,
+ * from the key this device keeps. Offline: what this device knows. Null when it does not know the key yet.
+ */
+export async function recoveryKit(): Promise<string | null> {
+  if (!(await store.loadDevice())) return null;
+  let code = await sync()
+    .recoveryCode()
+    .catch(error => {
+      if (error instanceof SyncClientError) throw error;
+      return sync().recoveryCode({ offline: true });
+    });
+  if (code) return code;
+  // Not known here yet: learned from the block shared with the devices, or the password seal.
+  const user = await signedInUser();
+  const keys = user ? passwordSession.keysFor(user.email) : null;
+  await settleRecoveryKey(keys?.wrapKey, await isPasswordAccount(), false);
+  code = await sync().recoveryCode({ offline: true });
+  return code;
 }
 
 /**
@@ -394,6 +486,7 @@ export async function renewRecoveryCode(password?: string): Promise<{ recoveryCo
   const keys = password ? await unlockWithPassword(user.email, password) : null;
   const result = await sync().changeRecovery(keys ? { sealWith: keys.wrapKey } : {});
   syncAfterChange();
+  await markKitNoted(false);
   return result;
 }
 
@@ -467,6 +560,18 @@ export function syncNow(): Promise<SyncOutcome | null> {
       }
       // The replacement is settled once its result is saved here.
       if (base) await store.setAdoptBase(null);
+      // Once per run: this device learns the recovery key (or puts its locks back) in the background.
+      // Never replaces it here: a new recovery kit is only made where it can be shown (setUpSync).
+      if (!recoveryKeySettled) {
+        recoveryKeySettled = true;
+        const keys = passwordSession.keysFor(user.email);
+        void isPasswordAccount()
+          .then(passwordAccount => settleRecoveryKey(keys?.wrapKey, passwordAccount, false))
+          .then(
+            () => undefined,
+            () => undefined,
+          );
+      }
       return {
         conflicts: result.conflicts.length,
         downloaded: result.downloaded,
@@ -493,11 +598,15 @@ export async function deleteAccount(password?: string): Promise<void> {
 }
 
 /** Forgets the link on this device only (after a revocation, or before signing in as someone else). */
+export { isKitNoted, markKitNoted } from './kitReminder';
+
 export async function forgetThisDevice(): Promise<void> {
   // The running client can no longer write: nothing comes back after the forget (F2).
   fence.open = false;
   fence = { open: true };
   client = null;
+  recoveryKeySettled = false;
+  await markKitNoted(false);
   await store.forget();
 }
 

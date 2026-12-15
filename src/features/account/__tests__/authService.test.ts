@@ -7,6 +7,7 @@ import { passwordSession } from '../services/passwordSession';
 
 const mockAuth = {
   signInWithPassword: jest.fn(),
+  signInWithIdToken: jest.fn(),
   signUp: jest.fn(),
   getSession: jest.fn(),
   updateUser: jest.fn(),
@@ -47,7 +48,7 @@ jest.mock('@/services/backend/supabase', () => ({
   passwordIsCorrect: (...args: unknown[]) => mockPasswordIsCorrect(...args),
 }));
 jest.mock('@/services/backend/google', () => ({
-  googleIdToken: jest.fn(),
+  googleIdToken: jest.fn(async () => 'google-id-token'),
   googleSignInAvailable: () => false,
   googleSignOut: jest.fn(),
 }));
@@ -59,9 +60,15 @@ const ok = { data: {}, error: null };
 const invalid = { data: {}, error: { code: 'invalid_credentials', status: 400 } };
 const user = { id: 'u1', email: 'a@moni.test', app_metadata: { providers: ['email'] } };
 
-function level(current: 'aal1' | 'aal2', next: 'aal1' | 'aal2') {
+function level(current: 'aal1' | 'aal2', next: 'aal1' | 'aal2', methods?: string[]) {
   mockAuth.mfa.getAuthenticatorAssuranceLevel.mockResolvedValue({
-    data: { currentLevel: current, nextLevel: next },
+    data: {
+      currentLevel: current,
+      nextLevel: next,
+      ...(methods
+        ? { currentAuthenticationMethods: methods.map(method => ({ method, timestamp: 1 })) }
+        : {}),
+    },
   });
 }
 
@@ -138,6 +145,40 @@ describe('forgotten password', () => {
 });
 
 describe('second factor', () => {
+  it('is never asked after a Google sign-in, even when a TOTP factor exists', async () => {
+    const googleUser = { id: 'g1', email: 'g@moni.test', app_metadata: { providers: ['google'] } };
+    mockAuth.getSession.mockResolvedValue({ data: { session: { user: googleUser } } });
+    mockAuth.signInWithIdToken.mockResolvedValue(ok);
+    level('aal1', 'aal2', ['oauth']);
+    expect(await auth.signInWithGoogle()).toEqual({
+      kind: 'signed-in',
+      email: 'g@moni.test',
+      userId: 'g1',
+      passwordAccount: false,
+    });
+    // The factor itself is never touched.
+    expect(mockAuth.mfa.unenroll).not.toHaveBeenCalled();
+  });
+
+  it('is asked after a password sign-in, including on a mixed (email + Google) account', async () => {
+    const mixed = {
+      id: 'm1',
+      email: 'm@moni.test',
+      app_metadata: { providers: ['email', 'google'] },
+    };
+    mockAuth.getSession.mockResolvedValue({ data: { session: { user: mixed } } });
+    level('aal1', 'aal2', ['password']);
+    expect((await auth.currentStep()).kind).toBe('totp-required');
+    // Same account, Google sign-in: no code.
+    level('aal1', 'aal2', ['oauth']);
+    expect(await auth.currentStep()).toMatchObject({ kind: 'signed-in', passwordAccount: true });
+    // Emailed code (forgotten password) or unknown methods: asked (fail closed).
+    level('aal1', 'aal2', ['recovery']);
+    expect((await auth.currentStep()).kind).toBe('totp-required');
+    level('aal1', 'aal2');
+    expect((await auth.currentStep()).kind).toBe('totp-required');
+  });
+
   it('a 2FA recovery code removes the factor and finishes the sign-in', async () => {
     mockTransport.mockResolvedValue({ status: 200, body: { recovered: true } });
     mockAuth.refreshSession.mockResolvedValue(ok);

@@ -35,3 +35,24 @@ export async function authenticateWithBiometrics(): Promise<boolean> {
     return false;
   }
 }
+
+/**
+ * Confirms that the person holding the phone is its owner (biometrics or the phone's own passcode), for a
+ * sensitive action when Moni has no lock of its own (« Voir mon kit de secours »). 'unavailable': the phone
+ * itself has no lock, nothing can be checked.
+ */
+export async function confirmDeviceOwner(reason: string): Promise<'ok' | 'failed' | 'unavailable'> {
+  try {
+    const level = await LocalAuthentication.getEnrolledLevelAsync();
+    if (level === LocalAuthentication.SecurityLevel.NONE) return 'unavailable';
+    const result = await LocalAuthentication.authenticateAsync({
+      promptMessage: reason,
+      cancelLabel: 'Annuler',
+      disableDeviceFallback: false,
+    });
+    return result.success ? 'ok' : 'failed';
+  } catch {
+    // A check that could not run is a failure, never a confirmation (F1).
+    return 'failed';
+  }
+}

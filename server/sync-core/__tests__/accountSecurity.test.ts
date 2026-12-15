@@ -59,6 +59,56 @@ describe('optional second factor', () => {
     expect(await security.allows('totp-user', 'aal1', '/mfa/recover')).toBe(true);
   });
 
+  it('never asks for the TOTP of a Google session, keeps it for the password one', async () => {
+    const { security, factors } = setup();
+    factors.set('u', ['f1']);
+    const at = 1_700_000_000;
+    const google = [{ method: 'oauth', timestamp: at }];
+    const password = [{ method: 'password', timestamp: at }];
+    expect(await security.allows('u', 'aal1', '/v0/log', google)).toBe(true);
+    // Refreshed Google session: still Google.
+    expect(
+      await security.allows('u', 'aal1', '/v0/log', [
+        { method: 'token_refresh', timestamp: at + 60 },
+        { method: 'oauth', timestamp: at },
+      ]),
+    ).toBe(true);
+    expect(await security.allows('u', 'aal1', '/v0/log', password)).toBe(false);
+    expect(await security.allows('u', 'aal2', '/v0/log', password)).toBe(true);
+    // Mixed account: the password sign-in still needs the code.
+    expect(await security.allows('u', 'aal1', '/v0/log', [...google, ...password])).toBe(false);
+    // "Forgotten password" codes, unknown methods and missing claims: fail closed.
+    for (const amr of [
+      [{ method: 'recovery', timestamp: at }],
+      [{ method: 'otp', timestamp: at }],
+      [{ method: 'magiclink', timestamp: at }],
+      [{ method: 'something-new', timestamp: at }],
+      [{ method: 'token_refresh', timestamp: at }],
+      [],
+      undefined,
+      'oauth',
+      [{ timestamp: at }],
+      [null],
+    ]) {
+      expect(await security.allows('u', 'aal1', '/v0/log', amr)).toBe(false);
+    }
+    // The factor is never removed by a Google session.
+    expect(factors.get('u')).toEqual(['f1']);
+  });
+
+  it('withholds the password seal from a Google session that skipped an existing TOTP (M2)', async () => {
+    const { security, factors } = setup();
+    const google = [{ method: 'oauth', timestamp: 1 }];
+    expect(await security.withholdsSeal('u', 'aal1', google)).toBe(false);
+    factors.set('u', ['f1']);
+    security.forget('u');
+    expect(await security.withholdsSeal('u', 'aal1', google)).toBe(true);
+    expect(await security.withholdsSeal('u', 'aal2', google)).toBe(false);
+    expect(await security.withholdsSeal('u', 'aal1', [{ method: 'password', timestamp: 1 }])).toBe(
+      false,
+    );
+  });
+
   it('caches the answer for a few seconds only', async () => {
     const { security, factors, lookups, advance } = setup();
     await security.allows('u', 'aal1', '/x');

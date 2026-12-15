@@ -147,6 +147,43 @@ livrerait le mot de passe, donc le bloc scellé, à un serveur hostile (audit QA
    réservation `approving` tombe après une minute). À appliquer avant la fonction. Retour arrière :
    `alter table sync.device_requests drop column if exists reserved_at;`
 
+## Clés du compte, étapes 1 et 2 (15/12/2026) : à déployer (rien n'est déployé)
+
+Voir [ARCHITECTURE_CLES_COMPTE.md](ARCHITECTURE_CLES_COMPTE.md), SYNC_PROTOCOLE § 17, SECURITE § 2.1 et
+§ 2.3 bis. Testé contre la stack locale (`npm run supabase:e2e`, dont une session Google simulée : jeton de la
+même session, `amr` = `oauth`, signé HS256 avec le secret JWT **local**).
+
+**Ordre obligatoire : 1. migration, 2. fonction, 3. app.** La fonction lit la nouvelle colonne (elle
+échouerait sans la migration) ; l'app appelle les nouvelles routes et envoie `expectedHead` avec le bloc
+scellé (refusé par l'ancienne fonction). Ne jamais publier l'app avant la fonction.
+
+1. **Migration** `20261215200000_recovery_share.sql` (additive : colonne `sync.accounts.recovery_share`) :
+   `npx supabase db push`. Retour arrière : `alter table sync.accounts drop column if exists recovery_share;`
+   (les appareils gardent la clé qu'ils connaissent ; les autres la réapprennent ensuite).
+2. **Fonction** : `node scripts/sync-edge-shared.mjs --check`, puis `npx supabase functions deploy sync`.
+   Elle lit désormais `amr` : une session Google n'a plus besoin du TOTP. Aucun facteur n'est supprimé (la
+   proposition prévoyait de retirer les TOTP des comptes uniquement Google : **non fait**, on ne retire aucune
+   protection ; ils restent en base, non exigés).
+3. **App** : nouveau build bêta, seulement après la fonction (sinon : partage de la clé de secours ignoré,
+   changement de mot de passe en échec sur `recovery-seal`).
+
+**Migration des appareils déjà liés** (automatique, rien à faire par l'utilisateur) :
+
+- compte e-mail : à la prochaine saisie du mot de passe, l'appareil ouvre le bloc scellé et garde la clé de
+  secours (même code). Bloc absent ou fait pour un autre mot de passe : une seule rotation, avec le nouveau
+  bloc scellé ; le nouveau kit est proposé, sans bloquer ;
+- compte Google : à l'ouverture de Réglages → Compte Moni, le premier appareil qui ne peut pas apprendre la clé
+  la remplace une fois (nouveau kit proposé) ; les autres l'apprennent du bloc partagé ;
+- la synchro en arrière-plan apprend la clé quand elle le peut, sans jamais la remplacer.
+
+**Changements visibles** : plus de QR dans les écrans du compte ; transfert QR (Réglages → Mes données)
+seulement sans compte connecté ; « Je n'arrive pas à retrouver mes données » mène à l'autorisation par un
+autre appareil ; Réglages → Sécurité → « Voir mon kit de secours » et « Mot de passe oublié » (sans
+déconnexion) ; retirer un appareil se confirme (mot de passe facultatif pour un compte e-mail : sans lui, la
+connexion par mot de passe d'un nouvel appareil revient à la prochaine saisie) et remplace le code de
+secours ; rappel de noter le kit pour les comptes Google. À annoncer aux
+bêta-testeurs : leur code de secours papier peut changer une fois (migration) puis à chaque retrait.
+
 ## Limites connues
 
 - **Relecture cryptographique** du format 1 obligatoire avant toute donnée réelle (SYNC_PROTOCOLE.md § 14).
